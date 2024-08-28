@@ -8,7 +8,18 @@ import asyncio
 
 class CodeExecutor:
     def __init__(self):
-        self.client = docker.from_env()
+        try:
+            self.client = docker.from_env()
+            # Test connection
+            self.client.ping()
+            print("✓ Docker connection successful")
+        except Exception as e:
+            print(f"❌ Docker connection failed: {e}")
+            print("\nPlease ensure:")
+            print("1. Docker Desktop is running")
+            print("2. You have permissions to access Docker")
+            print("3. If using WSL, Docker Desktop WSL integration is enabled")
+            raise
         self.supported_languages = {
             'python': {
                 'image': 'python:3.11-slim',
@@ -64,7 +75,7 @@ class CodeExecutor:
                 detach=True,
                 mem_limit='256m',
                 cpu_quota=50000,  # 50% of a CPU
-                remove=True,
+                remove=False,  # Don't auto-remove so we can get stats
                 network_disabled=True,  # Security: no network access
             )
             
@@ -74,16 +85,33 @@ class CodeExecutor:
                 output = container.logs().decode('utf-8')
                 execution_time = time.time() - start_time
                 
+                # Get stats before container is removed
+                memory_stats = {'memory_mb': 0, 'cpu_percent': 0}
+                try:
+                    # Only get stats if container still exists
+                    memory_stats = self._get_container_stats(container)
+                except:
+                    pass  # Container already removed, use default stats
+                
+                # Clean up container
+                try:
+                    container.remove()
+                except:
+                    pass
+                
                 return {
                     'success': result['StatusCode'] == 0,
                     'output': output,
                     'error': '' if result['StatusCode'] == 0 else output,
                     'execution_time': execution_time,
-                    'memory_usage': self._get_container_stats(container)
+                    'memory_usage': memory_stats
                 }
             except Exception as e:
-                container.stop()
-                container.remove()
+                try:
+                    container.stop()
+                    container.remove()
+                except:
+                    pass  # Container might already be removed
                 return {
                     'success': False,
                     'output': '',
