@@ -1,0 +1,180 @@
+import json
+import uuid
+from datetime import datetime
+from typing import Dict, Set, List
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+import logging
+
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+app = FastAPI(title="CodeSpace Arena Collaboration Server")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+class SessionManager:
+    def __init__(self):
+        self.sessions: Dict[str, Dict] = {}  # session_id -> session data
+        self.connections: Dict[str, Set[WebSocket]] = {}  # session_id -> set of websockets
+        self.user_cursors: Dict[str, Dict] = {}  # session_id -> {user_id: cursor_data}
+        
+    async def create_session(self, session_id: str = None) -> str:
+        """Create a new collaborative session"""
+        if not session_id:
+            session_id = str(uuid.uuid4())
+        
+        self.sessions[session_id] = {
+            "id": session_id,
+            "created_at": datetime.utcnow().isoformat(),
+            "users": [],
+            "code": "",
+            "language": "python",
+            "version": 0  # For OT versioning
+        }
+        self.connections[session_id] = set()
+        self.user_cursors[session_id] = {}
+        
+    return session_id
+    
+    async def join_session(self, session_id: str, websocket: WebSocket, user_data: Dict) -> Dict:
+        """Join an existing session"""
+
+        # Add user to session
+        user_id = user_data.get("id", str(uuid.uuid4()))
+        user_data["id"] = user_id
+        user_data["color"] = self._get_user_color(len(self.sessions[session_id]["users"]))
+        
+        self.sessions[session_id]["users"].append(user_data)
+        self.connections[session_id].add(websocket)
+        
+        return {
+            "session": self.sessions[session_id],
+            "user": user_data,
+            "users": self.sessions[session_id]["users"]
+        }
+    
+    async def leave_session(self, session_id: str, websocket: WebSocket, user_id: str):
+        """Leave a session"""
+        if session_id in self.connections:
+            self.connections[session_id].discard(websocket)
+            
+            # Remove user from session
+            if session_id in self.sessions:
+                self.sessions[session_id]["users"] = [
+                    u for u in self.sessions[session_id]["users"] 
+                    if u.get("id") != user_id
+                ]
+                
+                # Remove user cursor
+                if session_id in self.user_cursors:
+                    self.user_cursors[session_id].pop(user_id, None)
+                
+                # Clean up empty sessions
+                if not self.connections[session_id]:
+                    del self.connections[session_id]
+                    del self.sessions[session_id]
+                    if session_id in self.user_cursors:
+                        del self.user_cursors[session_id]
+    
+    async def broadcast_to_session(self, session_id: str, message: Dict, exclude_ws: WebSocket = None):
+        """Broadcast message to all users in a session"""
+        if session_id in self.connections:
+            disconnected = set()
+            for ws in self.connections[session_id]:
+                if ws != exclude_ws:
+                    try:
+                        await ws.send_json(message)
+                    except:
+                        disconnected.add(ws)
+            
+            # Clean up disconnected websockets
+            for ws in disconnected:
+                self.connections[session_id].discard(ws)
+    
+    def _get_user_color(self, index: int) -> str:
+        """Get a unique color for each user"""
+        colors = [
+            "#FF6B6B", "#4ECDC4", "#45B7D1", "#96CEB4", 
+            "#FECA57", "#DDA0DD", "#98D8C8", "#F7DC6F"
+        ]
+        return colors[index % len(colors)]
+
+session_manager = SessionManager()
+
+@app.post("/sessions")
+async def create_session():
+    """Create a new collaboration session"""
+    session_id = await session_manager.create_session()
+    return {"session_id": session_id}
+
+@app.websocket("/ws/{session_id}")
+async def websocket_endpoint(websocket: WebSocket, session_id: str):
+    """WebSocket endpoint for real-time collaboration"""
+    await websocket.accept()
+    user_id = None
+    
+    try:
+        # Wait for user identification
+        data = await websocket.receive_json()
+        if data.get("type") != "join":
+            await websocket.close()
+            return
+        
+        # Join session
+        user_data = data.get("user", {})
+        result = await session_manager.join_session(session_id, websocket, user_data)
+        user_id = result["user"]["id"]
+        
+        # Send initial state
+        await websocket.send_json({
+            "type": "joined",
+            "data": result
+        })
+        
+        # Notify others
+        await session_manager.broadcast_to_session(
+            session_id,
+            {
+                "type": "user_joined",
+                "user": result["user"]
+            },
+            exclude_ws=websocket
+        )
+        
+        # Handle messages
+        while True:
+            data = await websocket.receive_json()
+            await handle_message(session_id, user_id, data, websocket)
+            
+    except WebSocketDisconnect:
+        logger.info(f"User {user_id} disconnected from session {session_id}")
+    except Exception as e:
+        logger.error(f"WebSocket error: {e}")
+    finally:
+        if user_id:
+            await session_manager.leave_session(session_id, websocket, user_id)
+            # Notify others about disconnect
+            await session_manager.broadcast_to_session(
+                session_id,
+                {
+                    "type": "user_left",
+                    "user_id": user_id
+                }
+            )
+
+@app.get("/health")
+async def health():
+    """Health check"""
+    return {"status": "healthy", "sessions": len(session_manager.sessions)}
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8001)
