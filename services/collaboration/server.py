@@ -1,3 +1,4 @@
+import asyncio
 import json
 import uuid
 from datetime import datetime
@@ -53,7 +54,7 @@ class SessionManager:
                 ex=86400  # Expire after 24 hours
             )
 
-    return session_id
+        return session_id
     
     async def join_session(self, session_id: str, websocket: WebSocket, user_data: Dict) -> Dict:
         """Join an existing session"""
@@ -210,6 +211,94 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                     "user_id": user_id
                 }
             )
+
+
+async def handle_message(session_id: str, user_id: str, data: Dict, websocket: WebSocket):
+    """Handle different types of collaboration messages"""
+    msg_type = data.get("type")
+    
+    if msg_type == "code_change":
+        # Handle code changes (OT will be implemented here)
+        await handle_code_change(session_id, user_id, data, websocket)
+    
+    elif msg_type == "cursor_update":
+        # Handle cursor position updates
+        cursor_data = data.get("cursor", {})
+        cursor_data["user_id"] = user_id
+        
+        if session_id in session_manager.user_cursors:
+            session_manager.user_cursors[session_id][user_id] = cursor_data
+        
+        # Broadcast cursor update
+        await session_manager.broadcast_to_session(
+            session_id,
+            {
+                "type": "cursor_update",
+                "cursor": cursor_data
+            },
+            exclude_ws=websocket
+        )
+    
+    elif msg_type == "selection_update":
+        # Handle selection updates
+        await session_manager.broadcast_to_session(
+            session_id,
+            {
+                "type": "selection_update",
+                "user_id": user_id,
+                "selection": data.get("selection", {})
+            },
+            exclude_ws=websocket
+        )
+    
+    elif msg_type == "language_change":
+        # Handle language change
+        if session_id in session_manager.sessions:
+            session_manager.sessions[session_id]["language"] = data.get("language")
+            
+        await session_manager.broadcast_to_session(
+            session_id,
+            {
+                "type": "language_change",
+                "language": data.get("language"),
+                "user_id": user_id
+            },
+            exclude_ws=websocket
+        )
+
+async def handle_code_change(session_id: str, user_id: str, data: Dict, websocket: WebSocket):
+    """Handle code changes with basic versioning"""
+    if session_id not in session_manager.sessions:
+        return
+    
+    session = session_manager.sessions[session_id]
+    
+    # Simple versioning (will be replaced with proper OT)
+    change = data.get("change", {})
+    
+    # Update code
+    session["code"] = change.get("code", session["code"])
+    session["version"] += 1
+    
+    # Broadcast change to others
+    await session_manager.broadcast_to_session(
+        session_id,
+        {
+            "type": "code_change",
+            "change": change,
+            "version": session["version"],
+            "user_id": user_id
+        },
+        exclude_ws=websocket
+    )
+    
+    # Save to Redis
+    if redis_client:
+        await redis_client.set(
+            f"session:{session_id}",
+            json.dumps(session),
+            ex=86400
+        )
 
 @app.get("/health")
 async def health():
