@@ -2,6 +2,7 @@ import json
 import uuid
 from datetime import datetime
 from typing import Dict, Set, List
+import redis.asyncio as redis
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 import logging
@@ -19,6 +20,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Redis for session storage
+redis_client = None
 
 class SessionManager:
     def __init__(self):
@@ -42,10 +46,29 @@ class SessionManager:
         self.connections[session_id] = set()
         self.user_cursors[session_id] = {}
         
+        if redis_client:
+            await redis_client.set(
+                f"session:{session_id}",
+                json.dumps(self.sessions[session_id]),
+                ex=86400  # Expire after 24 hours
+            )
+
     return session_id
     
     async def join_session(self, session_id: str, websocket: WebSocket, user_data: Dict) -> Dict:
         """Join an existing session"""
+        if session_id not in self.sessions:
+            # Try to load from Redis
+            if redis_client:
+                session_data = await redis_client.get(f"session:{session_id}")
+                if session_data:
+                    self.sessions[session_id] = json.loads(session_data)
+                    self.connections[session_id] = set()
+                    self.user_cursors[session_id] = {}
+                else:
+                    raise ValueError("Session not found")
+            else:
+                raise ValueError("Session not found")
 
         # Add user to session
         user_id = user_data.get("id", str(uuid.uuid4()))
@@ -108,6 +131,24 @@ class SessionManager:
         return colors[index % len(colors)]
 
 session_manager = SessionManager()
+
+@app.on_event("startup")
+async def startup():
+    """Initialize Redis connection"""
+    global redis_client
+    try:
+        redis_client = await redis.from_url("redis://localhost:6379")
+        await redis_client.ping()
+        logger.info("Connected to Redis")
+    except Exception as e:
+        logger.warning(f"Redis not available: {e}. Using in-memory storage only.")
+        redis_client = None
+
+@app.on_event("shutdown")
+async def shutdown():
+    """Close Redis connection"""
+    if redis_client:
+        await redis_client.close()
 
 @app.post("/sessions")
 async def create_session():
