@@ -15,3 +15,39 @@ code {
   font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
     monospace;
 }
+
+/* User cursor styles */
+.user-cursor {
+  background-color: rgba(255, 107, 107, 0.4);
+  animation: cursor-blink 1s ease-in-out infinite;
+}
+
+.user-cursor::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 2px;
+  height: 100%;
+  background-color: #FF6B6B;
+}
+
+@keyframes cursor-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
+/* Different colors for different users */
+.user-cursor-1 { background-color: rgba(78, 205, 196, 0.4); }
+.user-cursor-1::before { background-color: #4ECDC4; }
+
+.user-cursor-2 { background-color: rgba(69, 183, 209, 0.4); }
+.user-cursor-2::before { background-color: #45B7D1; }
+
+.user-cursor-3 { background-color: rgba(150, 206, 180, 0.4); }
+.user-cursor-3::before { background-color: #96CEB4; }
+
+/* Smooth transitions */
+* {
+  transition: background-color 0.3s ease;
+}
