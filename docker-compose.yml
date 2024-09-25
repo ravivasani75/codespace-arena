@@ -13,6 +13,20 @@ services:
     networks:
       - codespace-net
 
+  collaboration:
+    build: ./services/collaboration
+    ports:
+      - "8001:8001"
+    volumes:
+      - ./services/collaboration:/app
+    environment:
+      - PYTHONUNBUFFERED=1
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      - redis
+    networks:
+      - codespace-net
+
   redis:
     image: redis:7-alpine
     ports:
