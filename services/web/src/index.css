@@ -18,18 +18,25 @@ code {
 
 /* User cursor styles */
 .user-cursor {
-  background-color: rgba(255, 107, 107, 0.4);
+  background-color: rgba(255, 107, 107, 0.3) !important;
+  border-left: 2px solid #FF6B6B !important;
   animation: cursor-blink 1s ease-in-out infinite;
+  position: relative;
 }
 
-.user-cursor::before {
-  content: '';
+/* Cursor label with user name */
+.cursor-label::before {
   position: absolute;
+  top: -20px;
   left: 0;
-  top: 0;
-  width: 2px;
-  height: 100%;
-  background-color: #FF6B6B;
+  background: #FF6B6B;
+  color: white;
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: bold;
+  white-space: nowrap;
+  z-index: 1000;
 }
 
 @keyframes cursor-blink {
@@ -38,14 +45,34 @@ code {
 }
 
 /* Different colors for different users */
-.user-cursor-1 { background-color: rgba(78, 205, 196, 0.4); }
-.user-cursor-1::before { background-color: #4ECDC4; }
+.user-cursor-0 { 
+  background-color: rgba(78, 205, 196, 0.3) !important; 
+  border-left-color: #4ECDC4 !important;
+}
+.user-cursor-0.cursor-label::before { background-color: #4ECDC4; }
 
-.user-cursor-2 { background-color: rgba(69, 183, 209, 0.4); }
-.user-cursor-2::before { background-color: #45B7D1; }
+.user-cursor-1 { 
+  background-color: rgba(69, 183, 209, 0.3) !important; 
+  border-left-color: #45B7D1 !important;
+}
+.user-cursor-1.cursor-label::before { background-color: #45B7D1; }
 
-.user-cursor-3 { background-color: rgba(150, 206, 180, 0.4); }
-.user-cursor-3::before { background-color: #96CEB4; }
+.user-cursor-2 { 
+  background-color: rgba(150, 206, 180, 0.3) !important; 
+  border-left-color: #96CEB4 !important;
+}
+.user-cursor-2.cursor-label::before { background-color: #96CEB4; }
+
+.user-cursor-3 { 
+  background-color: rgba(254, 202, 87, 0.3) !important; 
+  border-left-color: #FECA57 !important;
+}
+.user-cursor-3.cursor-label::before { background-color: #FECA57; }
+
+/* Monaco editor specific overrides */
+.monaco-editor .cursors-layer > .cursor {
+  display: block !important;
+}
 
 /* Smooth transitions */
 * {

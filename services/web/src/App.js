@@ -9,18 +9,17 @@ function App() {
   const [userName, setUserName] = useState('');
   const [isJoining, setIsJoining] = useState(false);
   const editorRef = useRef(null);
-
+  
   // Extract session ID from URL if present
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
     const urlSessionId = urlParams.get('session');
-
     if (urlSessionId) {
       setSessionId(urlSessionId);
     }
   }, []);
 
-  // Collaboration hook
+  // Only connect to collaboration after user enters name and clicks join
   const {
     connected,
     users,
@@ -30,7 +29,7 @@ function App() {
     sendCodeChange,
     sendCursorUpdate,
     sendLanguageChange
-  } = useCollaboration(sessionId, userName);
+  } = useCollaboration(sessionId && userName ? sessionId : null, userName);
 
   const [output, setOutput] = useState('');
   const [error, setError] = useState('');
@@ -112,30 +111,94 @@ function App() {
       });
     });
 
-    // Add cursor decorations for other users
-    // This is a simplified version - in production you'd want better cursor rendering
-    Object.values(cursors).forEach(cursor => {
-      if (cursor.position) {
-        const user = users.find(u => u.id === cursor.user_id);
-        if (user) {
-          // Add decoration for user cursor
-          editor.deltaDecorations([], [{
-            range: new monaco.Range(
-              cursor.position.lineNumber,
-              cursor.position.column,
-              cursor.position.lineNumber,
-              cursor.position.column + 1
-            ),
-            options: {
-              className: 'user-cursor',
-              hoverMessage: { value: user.name }
-            }
-          }]);
+    // Update cursor decorations whenever cursors change
+    const updateCursorDecorations = () => {
+      const decorations = [];
+      
+      Object.entries(cursors).forEach(([userId, cursor]) => {
+        if (cursor.position && cursor.user_id !== getUserId()) {
+          const user = users.find(u => u.id === cursor.user_id);
+          if (user) {
+            decorations.push({
+              range: new monaco.Range(
+                cursor.position.lineNumber,
+                cursor.position.column,
+                cursor.position.lineNumber,
+                cursor.position.column + 1
+              ),
+              options: {
+                className: `user-cursor user-cursor-${users.indexOf(user) % 4}`,
+                hoverMessage: { value: user.name },
+                beforeContentClassName: 'cursor-label',
+                beforeContent: user.name
+              }
+            });
+          }
         }
-      }
-    });
+      });
+      
+      // Apply all decorations at once
+      editor.deltaDecorations([], decorations);
+    };
+
+    // Watch for cursor updates
+    setInterval(updateCursorDecorations, 100);
   };
-  
+
+  // Helper to get current user ID from the hook
+  const getUserId = () => {
+    // This should match the ID generation in useCollaboration hook
+    return users.find(u => u.name === userName)?.id;
+  };
+
+  // Session setup screen
+  if (!sessionId || !userName) {
+    return (
+      <div className="min-h-screen bg-gray-900 text-gray-100 flex items-center justify-center">
+        <div className="bg-gray-800 p-8 rounded-lg shadow-xl max-w-md w-full">
+          <h1 className="text-2xl font-bold mb-6 flex items-center gap-2">
+            <Code2 className="text-blue-500" />
+            CodeSpace Arena
+          </h1>
+          
+          <div className="mb-6">
+            <label className="block text-sm font-medium mb-2">Your Name</label>
+            <input
+              type="text"
+              value={userName}
+              onChange={(e) => setUserName(e.target.value)}
+              className="w-full px-4 py-2 bg-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+              placeholder="Enter your name"
+              onKeyPress={(e) => e.key === 'Enter' && handleStartCollaboration()}
+            />
+          </div>
+
+          {sessionId && (
+            <div className="mb-4 p-3 bg-gray-700 rounded-lg">
+              <p className="text-sm text-gray-300">Joining session:</p>
+              <p className="text-xs font-mono">{sessionId}</p>
+            </div>
+          )}
+
+          <button
+            onClick={handleStartCollaboration}
+            disabled={isJoining}
+            className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-600 text-white py-2 rounded-lg flex items-center justify-center gap-2"
+          >
+            {isJoining ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                {sessionId ? 'Joining Session...' : 'Creating Session...'}
+              </>
+            ) : (
+              sessionId ? 'Join Session' : 'Start New Session'
+            )}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-gray-900 text-gray-100 p-4">
       <div className="max-w-7xl mx-auto">
@@ -162,7 +225,7 @@ function App() {
                     style={{ backgroundColor: user.color }}
                     title={user.name}
                   >
-                    {user.name[0].toUpperCase()}
+                    {(user.name || 'U')[0].toUpperCase()}
                   </div>
                 ))}
                 {users.length > 3 && (

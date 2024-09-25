@@ -5,11 +5,18 @@ import time
 import json
 from typing import Dict, Any
 import asyncio
+import shutil
 
 class CodeExecutor:
     def __init__(self):
         try:
-            self.client = docker.from_env()
+            # Try different connection methods for Mac compatibility
+            try:
+                self.client = docker.from_env()
+            except:
+                # On Mac, sometimes we need to specify the socket explicitly
+                self.client = docker.DockerClient(base_url='unix://var/run/docker.sock')
+            
             # Test connection
             self.client.ping()
             print("✓ Docker connection successful")
@@ -18,7 +25,7 @@ class CodeExecutor:
             print("\nPlease ensure:")
             print("1. Docker Desktop is running")
             print("2. You have permissions to access Docker")
-            print("3. If using WSL, Docker Desktop WSL integration is enabled")
+            print("3. On Mac: Docker Desktop > Settings > Advanced > Enable default Docker socket")
             raise
         self.supported_languages = {
             'python': {
@@ -45,39 +52,85 @@ class CodeExecutor:
                 'success': False,
                 'error': f'Unsupported language: {language}',
                 'output': '',
-                'execution_time': 0
+                'execution_time': 0,
+                'memory_usage': {'memory_mb': 0, 'cpu_percent': 0}
             }
         
         lang_config = self.supported_languages[language]
         
-        # Create temporary file with code
-        with tempfile.NamedTemporaryFile(
-            mode='w',
-            suffix=lang_config['file_extension'],
-            delete=False
-        ) as f:
-            f.write(code)
-            temp_file = f.name
-        
         try:
             start_time = time.time()
             
-            # Run container
-            container = self.client.containers.run(
-                image=lang_config['image'],
-                command=f"{lang_config['command']} /code/{os.path.basename(temp_file)}",
-                volumes={
-                    os.path.dirname(temp_file): {
-                        'bind': '/code',
-                        'mode': 'ro'
-                    }
-                },
-                detach=True,
-                mem_limit='256m',
-                cpu_quota=50000,  # 50% of a CPU
-                remove=False,  # Don't auto-remove so we can get stats
-                network_disabled=True,  # Security: no network access
-            )
+            # Simple approach: pass code directly to interpreter
+            if language == 'python':
+                result = self.client.containers.run(
+                    image=lang_config['image'],
+                    command=['python', '-c', code],
+                    remove=True,
+                    mem_limit='256m',
+                    network_disabled=True,
+                    stdout=True,
+                    stderr=True
+                )
+            elif language == 'javascript':
+                result = self.client.containers.run(
+                    image=lang_config['image'],
+                    command=['node', '-e', code],
+                    remove=True,
+                    mem_limit='256m',
+                    network_disabled=True,
+                    stdout=True,
+                    stderr=True
+                )
+            elif language == 'go':
+                # Go needs a file, so we create it inside the container
+                go_code = f'''
+cat > /tmp/main.go << 'EOF'
+{code}
+EOF
+cd /tmp && go run main.go
+'''
+                result = self.client.containers.run(
+                    image=lang_config['image'],
+                    command=['sh', '-c', go_code],
+                    remove=True,
+                    mem_limit='256m',
+                    network_disabled=True,
+                    stdout=True,
+                    stderr=True
+                )
+            
+            execution_time = time.time() - start_time
+            
+            # Decode output
+            output = result.decode('utf-8') if isinstance(result, bytes) else str(result)
+            
+            return {
+                'success': True,
+                'output': output,
+                'error': '',
+                'execution_time': execution_time,
+                'memory_usage': {'memory_mb': 0, 'cpu_percent': 0}  # Stats not available with remove=True
+            }
+            
+        except docker.errors.ContainerError as e:
+            # Container exited with non-zero code
+            return {
+                'success': False,
+                'output': '',
+                'error': e.stderr.decode('utf-8') if e.stderr else str(e),
+                'execution_time': time.time() - start_time,
+                'memory_usage': {'memory_mb': 0, 'cpu_percent': 0}
+            }
+        except Exception as e:
+            # Other errors
+            return {
+                'success': False,
+                'output': '',
+                'error': str(e),
+                'execution_time': 0,
+                'memory_usage': {'memory_mb': 0, 'cpu_percent': 0}
+            }
             
             # Wait for completion or timeout
             try:
@@ -85,17 +138,19 @@ class CodeExecutor:
                 output = container.logs().decode('utf-8')
                 execution_time = time.time() - start_time
                 
-                # Get stats before container is removed
+                # Get stats before removing container
                 memory_stats = {'memory_mb': 0, 'cpu_percent': 0}
                 try:
-                    # Only get stats if container still exists
+                    # For very quick executions, the container might not have enough time
+                    # to generate meaningful stats. Let's try to get them anyway.
+                    container.reload()  # Refresh container state
                     memory_stats = self._get_container_stats(container)
-                except:
-                    pass  # Container already removed, use default stats
+                except Exception as e:
+                    print(f"Could not get container stats: {e}")
                 
                 # Clean up container
                 try:
-                    container.remove()
+                    container.remove(force=True)
                 except:
                     pass
                 
@@ -118,37 +173,71 @@ class CodeExecutor:
                     'error': f'Execution timeout ({timeout}s exceeded)',
                     'execution_time': timeout
                 }
-                
-        finally:
-            # Cleanup
-            if os.path.exists(temp_file):
-                os.unlink(temp_file)
-    
+                    
     def _get_container_stats(self, container) -> Dict[str, Any]:
-        """Get container resource usage stats"""
+        """Get container resource usage stats
+        
+        TODO: Stats collection needs improvement - currently returns 0 for short executions
+        Possible solutions:
+        - Use cgroups directly
+        - Implement custom monitoring inside container
+        - Use docker stats stream API
+        """
         try:
+            # Current implementation doesn't reliably capture stats for quick executions
             stats = container.stats(stream=False)
-            memory_usage = stats['memory_stats'].get('usage', 0) / 1024 / 1024  # Convert to MB
+            
+            # Calculate memory usage
+            memory_stats = stats.get('memory_stats', {})
+            memory_usage = memory_stats.get('usage', 0)
+            memory_limit = memory_stats.get('limit', 0)
+            
+            # Convert to MB
+            memory_mb = memory_usage / 1024 / 1024 if memory_usage else 0
+            
+            # Calculate CPU percentage
+            cpu_percent = self._calculate_cpu_percent(stats)
+            
             return {
-                'memory_mb': round(memory_usage, 2),
-                'cpu_percent': self._calculate_cpu_percent(stats)
+                'memory_mb': round(memory_mb, 2),
+                'cpu_percent': cpu_percent,
+                'memory_limit_mb': round(memory_limit / 1024 / 1024, 2) if memory_limit else 256
             }
-        except:
-            return {'memory_mb': 0, 'cpu_percent': 0}
+        except Exception as e:
+            print(f"Error getting container stats: {e}")
+            return {'memory_mb': 0, 'cpu_percent': 0, 'memory_limit_mb': 256}
     
     def _calculate_cpu_percent(self, stats: Dict) -> float:
         """Calculate CPU usage percentage from Docker stats"""
         try:
-            cpu_delta = stats['cpu_stats']['cpu_usage']['total_usage'] - \
-                       stats['precpu_stats']['cpu_usage']['total_usage']
-            system_delta = stats['cpu_stats']['system_cpu_usage'] - \
-                          stats['precpu_stats']['system_cpu_usage']
+            cpu_stats = stats.get('cpu_stats', {})
+            precpu_stats = stats.get('precpu_stats', {})
             
+            # Get CPU usage
+            cpu_usage = cpu_stats.get('cpu_usage', {})
+            precpu_usage = precpu_stats.get('cpu_usage', {})
+            
+            total_usage = cpu_usage.get('total_usage', 0)
+            prev_total = precpu_usage.get('total_usage', 0)
+            
+            # Get system CPU usage
+            system_usage = cpu_stats.get('system_cpu_usage', 0)
+            prev_system = precpu_stats.get('system_cpu_usage', 0)
+            
+            # Calculate deltas
+            cpu_delta = total_usage - prev_total
+            system_delta = system_usage - prev_system
+            
+            # Calculate percentage
             if system_delta > 0 and cpu_delta > 0:
-                cpu_percent = (cpu_delta / system_delta) * 100.0
+                # Number of CPU cores
+                num_cpus = len(cpu_usage.get('percpu_usage', [1]))
+                cpu_percent = (cpu_delta / system_delta) * num_cpus * 100.0
                 return round(cpu_percent, 2)
-        except:
-            pass
+                
+        except Exception as e:
+            print(f"Error calculating CPU percent: {e}")
+            
         return 0.0
 
 # Test the executor

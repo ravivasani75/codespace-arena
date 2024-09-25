@@ -67,12 +67,14 @@ export const useCollaboration = (sessionId, userName = 'Anonymous') => {
     switch (message.type) {
       case 'joined':
         // Initial state when joining
-        setUsers(message.data.users);
+        console.log('Joined event received:', message.data);
+        setUsers(message.data.users || []);
         setCode(message.data.session.code || '');
         setLanguage(message.data.session.language || 'python');
         break;
       
       case 'user_joined':
+        console.log('User joined:', message.user);
         setUsers(prev => [...prev, message.user]);
         break;
       
