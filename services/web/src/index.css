@@ -1,7 +1,9 @@
+/* Tailwind CSS imports */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
+/* Default body styles from Create React App */
 body {
   margin: 0;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
@@ -16,65 +18,84 @@ code {
     monospace;
 }
 
-/* User cursor styles */
-.user-cursor {
-  background-color: rgba(255, 107, 107, 0.3) !important;
-  border-left: 2px solid #FF6B6B !important;
-  animation: cursor-blink 1s ease-in-out infinite;
-  position: relative;
-}
-
-/* Cursor label with user name */
-.cursor-label::before {
-  position: absolute;
-  top: -20px;
-  left: 0;
-  background: #FF6B6B;
-  color: white;
-  padding: 2px 6px;
-  border-radius: 3px;
-  font-size: 11px;
-  font-weight: bold;
-  white-space: nowrap;
-  z-index: 1000;
+/* Other user cursor styles */
+.other-user-cursor {
+  background-color: rgba(0, 0, 0, 0.1);
+  border-left: 2px solid #333;
+  animation: cursor-blink 1.5s ease-in-out infinite;
 }
 
 @keyframes cursor-blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
+  0%, 100% { opacity: 0.8; }
+  50% { opacity: 1; }
 }
 
-/* Different colors for different users */
-.user-cursor-0 { 
-  background-color: rgba(78, 205, 196, 0.3) !important; 
-  border-left-color: #4ECDC4 !important;
-}
-.user-cursor-0.cursor-label::before { background-color: #4ECDC4; }
-
-.user-cursor-1 { 
-  background-color: rgba(69, 183, 209, 0.3) !important; 
-  border-left-color: #45B7D1 !important;
-}
-.user-cursor-1.cursor-label::before { background-color: #45B7D1; }
-
-.user-cursor-2 { 
-  background-color: rgba(150, 206, 180, 0.3) !important; 
-  border-left-color: #96CEB4 !important;
-}
-.user-cursor-2.cursor-label::before { background-color: #96CEB4; }
-
-.user-cursor-3 { 
-  background-color: rgba(254, 202, 87, 0.3) !important; 
-  border-left-color: #FECA57 !important;
-}
-.user-cursor-3.cursor-label::before { background-color: #FECA57; }
-
-/* Monaco editor specific overrides */
-.monaco-editor .cursors-layer > .cursor {
-  display: block !important;
+/* Cursor colors */
+.cursor-color-0 {
+  background-color: rgba(78, 205, 196, 0.3) !important;
+  border-left: 2px solid #4ECDC4 !important;
 }
 
-/* Smooth transitions */
-* {
-  transition: background-color 0.3s ease;
+.cursor-color-1 {
+  background-color: rgba(69, 183, 209, 0.3) !important;
+  border-left: 2px solid #45B7D1 !important;
+}
+
+.cursor-color-2 {
+  background-color: rgba(150, 206, 180, 0.3) !important;
+  border-left: 2px solid #96CEB4 !important;
+}
+
+.cursor-color-3 {
+  background-color: rgba(254, 202, 87, 0.3) !important;
+  border-left: 2px solid #FECA57 !important;
+}
+
+.cursor-color-4 {
+  background-color: rgba(221, 160, 221, 0.3) !important;
+  border-left: 2px solid #DDA0DD !important;
+}
+
+/* Cursor name labels */
+.cursor-name-label {
+  padding: 2px 6px !important;
+  border-radius: 3px !important;
+  font-size: 11px !important;
+  font-weight: bold !important;
+  color: white !important;
+  margin-left: 4px !important;
+  display: inline-block !important;
+  line-height: 1 !important;
+  position: relative !important;
+  top: -1px !important;
+}
+
+.cursor-label-color-0 {
+  background-color: #4ECDC4 !important;
+}
+
+.cursor-label-color-1 {
+  background-color: #45B7D1 !important;
+}
+
+.cursor-label-color-2 {
+  background-color: #96CEB4 !important;
+}
+
+.cursor-label-color-3 {
+  background-color: #FECA57 !important;
+}
+
+.cursor-label-color-4 {
+  background-color: #DDA0DD !important;
+}
+
+/* Ensure decorations are visible */
+.monaco-editor .lines-decorations {
+  opacity: 1 !important;
+}
+
+.monaco-editor .margin-view-overlays .line-decorations,
+.monaco-editor .view-overlays .cdr {
+  opacity: 1 !important;
 }
