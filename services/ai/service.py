@@ -98,6 +98,78 @@ async def cache_response(key: str, response: Dict, ttl: int = 3600):
     except Exception as e:
         logger.error(f"Cache set error: {e}")
 
+@app.post("/complete")
+async def code_completion(request: CodeCompletionRequest):
+    """Get code completion suggestions"""
+    if not openai.api_key:
+        return {"suggestions": [], "error": "AI service not configured"}
+    
+    # Create cache key
+    cache_key = get_cache_key(
+        "completion",
+        f"{request.code}:{request.cursor_position}:{request.language}"
+    )
+    
+    # Check cache
+    cached = await get_cached_response(cache_key)
+    if cached:
+        return cached
+    
+    try:
+        # Extract context around cursor
+        lines = request.code.split('\n')
+        cursor_line = request.cursor_position['lineNumber'] - 1
+        start_line = max(0, cursor_line - request.context_lines)
+        end_line = min(len(lines), cursor_line + request.context_lines)
+        
+        context_before = '\n'.join(lines[start_line:cursor_line + 1])
+        context_after = '\n'.join(lines[cursor_line + 1:end_line])
+        
+        # Create prompt
+        prompt = f"""You are a code completion assistant. Given the following {request.language} code context, suggest the next logical code completion.
+
+Code before cursor:
+```{request.language}
+{context_before}
+```
+
+Code after cursor:
+```{request.language}
+{context_after}
+```
+
+Provide 3 concise completion suggestions that would fit naturally at the cursor position. Return only the code to be inserted, no explanations."""
+
+        # Call OpenAI
+        response = await openai.ChatCompletion.acreate(
+            model="gpt-4",
+            messages=[
+                {"role": "system", "content": "You are a helpful code completion assistant."},
+                {"role": "user", "content": prompt}
+            ],
+            max_tokens=150,
+            temperature=0.3,
+            n=1
+        )
+        
+        # Parse suggestions
+        suggestions_text = response.choices[0].message.content
+        suggestions = [s.strip() for s in suggestions_text.split('\n') if s.strip()][:3]
+        
+        result = {
+            "suggestions": suggestions,
+            "confidence": 0.9
+        }
+        
+        # Cache the result
+        await cache_response(cache_key, result)
+        
+        return result
+        
+    except Exception as e:
+        logger.error(f"OpenAI API error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.get("/health")
 async def health():
     """Health check endpoint"""
