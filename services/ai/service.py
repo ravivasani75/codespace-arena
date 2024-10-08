@@ -170,6 +170,71 @@ Provide 3 concise completion suggestions that would fit naturally at the cursor 
         logger.error(f"OpenAI API error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.post("/analyze")
+async def analyze_code(request: CodeAnalysisRequest):
+    """Analyze code for bugs, performance, security, or explanation"""
+    if not openai.api_key:
+        return {"analysis": "AI service not configured", "issues": []}
+    
+    # Create cache key
+    cache_key = get_cache_key(
+        f"analysis_{request.analysis_type}",
+        f"{request.code}:{request.language}"
+    )
+    
+    # Check cache
+    cached = await get_cached_response(cache_key)
+    if cached:
+        return cached
+    
+    try:
+        # Create analysis prompt based on type
+        prompts = {
+            "bugs": f"Analyze this {request.language} code for potential bugs, errors, or issues. List specific problems with line numbers.",
+            "performance": f"Analyze this {request.language} code for performance issues. Suggest optimizations with specific examples.",
+            "security": f"Analyze this {request.language} code for security vulnerabilities. List potential security issues with severity.",
+            "explanation": f"Explain what this {request.language} code does in simple terms. Include the purpose and how it works."
+        }
+        
+        prompt = prompts.get(request.analysis_type, prompts["explanation"])
+        
+        # Call OpenAI
+        response = await openai.ChatCompletion.acreate(
+            model="gpt-4",
+            messages=[
+                {"role": "system", "content": f"You are an expert {request.language} code analyzer."},
+                {"role": "user", "content": f"{prompt}\n\nCode:\n```{request.language}\n{request.code}\n```"}
+            ],
+            max_tokens=500,
+            temperature=0.3
+        )
+        
+        analysis = response.choices[0].message.content
+        
+        # Parse issues if it's a bug/security analysis
+        issues = []
+        if request.analysis_type in ["bugs", "security", "performance"]:
+            # Simple parsing - in production, use structured output
+            lines = analysis.split('\n')
+            for line in lines:
+                if any(keyword in line.lower() for keyword in ['line', 'issue', 'error', 'problem']):
+                    issues.append(line.strip())
+        
+        result = {
+            "analysis": analysis,
+            "issues": issues,
+            "severity": "medium" if issues else "low"
+        }
+        
+        # Cache the result
+        await cache_response(cache_key, result, ttl=7200)  # Cache for 2 hours
+        
+        return result
+        
+    except Exception as e:
+        logger.error(f"OpenAI API error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.get("/health")
 async def health():
     """Health check endpoint"""
