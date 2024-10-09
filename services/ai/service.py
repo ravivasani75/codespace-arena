@@ -235,6 +235,51 @@ async def analyze_code(request: CodeAnalysisRequest):
         logger.error(f"OpenAI API error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.post("/natural-to-code")
+async def natural_language_to_code(request: NaturalLanguageRequest):
+    """Convert natural language description to code"""
+    if not openai.api_key:
+        return {"code": "# AI service not configured", "explanation": ""}
+    
+    try:
+        # Create prompt
+        context_part = f"\nExisting code context:\n```{request.language}\n{request.context}\n```" if request.context else ""
+        
+        prompt = f"""Convert the following natural language description into {request.language} code.
+        
+Description: {request.description}{context_part}
+
+Provide clean, well-commented code that implements the described functionality. Include error handling where appropriate."""
+
+        # Call OpenAI
+        response = await openai.ChatCompletion.acreate(
+            model="gpt-4",
+            messages=[
+                {"role": "system", "content": f"You are an expert {request.language} programmer. Generate clean, efficient code."},
+                {"role": "user", "content": prompt}
+            ],
+            max_tokens=800,
+            temperature=0.2
+        )
+        
+        generated_code = response.choices[0].message.content
+        
+        # Extract code from markdown if wrapped
+        if "```" in generated_code:
+            import re
+            code_match = re.search(r'```(?:\w+)?\n(.*?)\n```', generated_code, re.DOTALL)
+            if code_match:
+                generated_code = code_match.group(1)
+        
+        return {
+            "code": generated_code,
+            "explanation": "Generated from natural language description"
+        }
+        
+    except Exception as e:
+        logger.error(f"OpenAI API error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.get("/health")
 async def health():
     """Health check endpoint"""
