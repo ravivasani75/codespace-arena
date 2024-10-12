@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useCollaboration } from './hooks/useCollaboration';
+import { useAI } from './hooks/useAI';
 import { executionAPI, collaborationAPI } from './services/api';
 import SessionSetup from './components/Auth/SessionSetup';
 import AppHeader from './components/Layout/AppHeader';
 import CodeEditor from './components/Editor/CodeEditor';
 import OutputPanel from './components/Execution/OutputPanel';
+import AIAssistantPanel from './components/AI/AIAssistantPanel';
 import FeaturePreview from './components/Layout/FeaturePreview';
 
 function App() {
@@ -18,6 +20,7 @@ function App() {
   const editorRef = useRef(null);
   const decorationIdsRef = useRef([]);
   const lastCursorsRef = useRef({});
+  const [cursorPosition, setCursorPosition] = useState({ lineNumber: 1, column: 1 });
   
   // Execution state
   const [output, setOutput] = useState('');
@@ -45,6 +48,17 @@ function App() {
     sendCursorUpdate,
     sendLanguageChange
   } = useCollaboration(shouldConnect ? sessionId : null, userName);
+
+  // AI hook
+  const {
+    suggestions,
+    isLoading: isAILoading,
+    analysis,
+    getCompletions,
+    analyzeCode,
+    naturalToCode,
+    clearSuggestions
+  } = useAI();
 
   // Handle session creation/joining
   const handleStartCollaboration = async () => {
@@ -114,6 +128,14 @@ function App() {
     let cursorTimeout;
     editor.onDidChangeCursorPosition((e) => {
       clearTimeout(cursorTimeout);
+      
+      // Update local cursor position for AI
+      setCursorPosition({
+        lineNumber: e.position.lineNumber,
+        column: e.position.column
+      });
+      
+      // Send to other users
       cursorTimeout = setTimeout(() => {
         sendCursorUpdate({
           lineNumber: e.position.lineNumber,
@@ -121,6 +143,45 @@ function App() {
         });
       }, 50);
     });
+    
+    // Track content changes for AI suggestions
+    let aiTimeout;
+    editor.onDidChangeModelContent(() => {
+      clearTimeout(aiTimeout);
+      aiTimeout = setTimeout(() => {
+        const position = editor.getPosition();
+        if (position) {
+          getCompletions(editor.getValue(), language, {
+            lineNumber: position.lineNumber,
+            column: position.column
+          });
+        }
+      }, 500); // Debounce AI calls
+    });
+  };
+
+  // Handle accepting AI suggestion
+  const handleAcceptSuggestion = (suggestion) => {
+    if (!editorRef.current) return;
+    
+    const editor = editorRef.current;
+    const position = editor.getPosition();
+    if (position) {
+      editor.executeEdits('ai-suggestion', [{
+        range: new window.monaco.Range(
+          position.lineNumber,
+          position.column,
+          position.lineNumber,
+          position.column
+        ),
+        text: suggestion,
+        forceMoveMarkers: true
+      }]);
+      
+      // Update code in collaboration
+      sendCodeChange(editor.getValue());
+      clearSuggestions();
+    }
   };
 
   // Update cursor decorations when cursors or users change
@@ -203,7 +264,7 @@ function App() {
           onShareClick={copyShareLink}
         />
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <CodeEditor
             code={code}
             language={language}
@@ -221,6 +282,17 @@ function App() {
             error={error}
             isRunning={isRunning}
             stats={stats}
+          />
+          
+          <AIAssistantPanel
+            code={code}
+            language={language}
+            analysis={analysis}
+            suggestions={suggestions}
+            isLoading={isAILoading}
+            onAnalyze={analyzeCode}
+            onNaturalToCode={naturalToCode}
+            onAcceptSuggestion={handleAcceptSuggestion}
           />
         </div>
 

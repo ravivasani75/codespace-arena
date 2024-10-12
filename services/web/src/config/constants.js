@@ -1,5 +1,6 @@
 export const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://127.0.0.1:8000';
 export const WS_BASE_URL = process.env.REACT_APP_WS_URL || 'ws://localhost:8001';
+export const AI_API_URL = process.env.REACT_APP_AI_API_URL || 'http://localhost:8002';
 
 export const LANGUAGES = [
   { value: 'python', label: 'Python' },
