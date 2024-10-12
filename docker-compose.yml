@@ -27,6 +27,21 @@ services:
     networks:
       - codespace-net
 
+  ai:
+    build: ./services/ai
+    ports:
+      - "8002:8002"
+    volumes:
+      - ./services/ai:/app
+    environment:
+      - PYTHONUNBUFFERED=1
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      - redis
+    networks:
+      - codespace-net
+
   redis:
     image: redis:7-alpine
     ports:
