@@ -102,7 +102,7 @@ async def cache_response(key: str, response: Dict, ttl: int = 3600):
 async def code_completion(request: CodeCompletionRequest):
     """Get code completion suggestions"""
     if not openai.api_key:
-        return {"suggestions": [], "error": "AI service not configured"}
+        return {"suggestions": ["# AI service not configured - add OPENAI_API_KEY to .env"], "error": "AI service not configured"}
     
     # Create cache key
     cache_key = get_cache_key(
@@ -138,11 +138,17 @@ Code after cursor:
 {context_after}
 ```
 
-Provide 3 concise completion suggestions that would fit naturally at the cursor position. Return only the code to be inserted, no explanations."""
+Provide exactly 3 code completion suggestions. Each suggestion should be a single line or small code snippet that would naturally follow at the cursor position. 
+DO NOT include markdown formatting, DO NOT include backticks, DO NOT include language identifiers.
+Return ONLY the raw code, one suggestion per line.
+Example format:
+    return result
+    raise ValueError("Invalid input")
+    print(f"Result: {{result}}")"""
 
         # Call OpenAI
         response = await openai.ChatCompletion.acreate(
-            model="gpt-4",
+            model="gpt-4.1-mini",
             messages=[
                 {"role": "system", "content": "You are a helpful code completion assistant."},
                 {"role": "user", "content": prompt}
@@ -152,29 +158,42 @@ Provide 3 concise completion suggestions that would fit naturally at the cursor 
             n=1
         )
         
-        # Parse suggestions
+        # Parse suggestions - clean up any markdown artifacts
         suggestions_text = response.choices[0].message.content
-        suggestions = [s.strip() for s in suggestions_text.split('\n') if s.strip()][:3]
+        suggestions = []
+        for line in suggestions_text.split('\n'):
+            line = line.strip()
+            # Skip markdown artifacts
+            if line and not line.startswith('```') and not line == request.language:
+                # Remove any leading markdown list markers
+                line = line.lstrip('- ').lstrip('* ').lstrip('1. ').lstrip('2. ').lstrip('3. ')
+                suggestions.append(line)
         
+        # Ensure we have at most 3 non-empty suggestions
+        suggestions = [s for s in suggestions if s][:3]
+        
+        # Always define result
         result = {
-            "suggestions": suggestions,
-            "confidence": 0.9
+            "suggestions": suggestions if suggestions else [],
+            "confidence": 0.9 if suggestions else 0.0
         }
         
-        # Cache the result
-        await cache_response(cache_key, result)
+        # Cache the result only if we have suggestions
+        if suggestions:
+            await cache_response(cache_key, result)
         
         return result
         
     except Exception as e:
         logger.error(f"OpenAI API error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception(e)  # This will print the full traceback
+        return {"suggestions": [], "error": str(e)}
 
 @app.post("/analyze")
 async def analyze_code(request: CodeAnalysisRequest):
     """Analyze code for bugs, performance, security, or explanation"""
     if not openai.api_key:
-        return {"analysis": "AI service not configured", "issues": []}
+        return {"analysis": "AI service not configured - add OPENAI_API_KEY to .env", "issues": []}
     
     # Create cache key
     cache_key = get_cache_key(
@@ -190,17 +209,35 @@ async def analyze_code(request: CodeAnalysisRequest):
     try:
         # Create analysis prompt based on type
         prompts = {
-            "bugs": f"Analyze this {request.language} code for potential bugs, errors, or issues. List specific problems with line numbers.",
-            "performance": f"Analyze this {request.language} code for performance issues. Suggest optimizations with specific examples.",
-            "security": f"Analyze this {request.language} code for security vulnerabilities. List potential security issues with severity.",
-            "explanation": f"Explain what this {request.language} code does in simple terms. Include the purpose and how it works."
+            "bugs": f"""Analyze this {request.language} code for potential bugs, errors, or issues.
+Format your response as:
+SUMMARY: Brief overview
+ISSUES:
+- Issue 1: Description
+- Issue 2: Description
+Do not use markdown formatting or backticks.""",
+            "performance": f"""Analyze this {request.language} code for performance issues.
+Format your response as:
+SUMMARY: Brief overview
+IMPROVEMENTS:
+- Improvement 1: Description
+- Improvement 2: Description
+Do not use markdown formatting or backticks.""",
+            "security": f"""Analyze this {request.language} code for security vulnerabilities.
+Format your response as:
+SUMMARY: Brief overview
+VULNERABILITIES:
+- Vulnerability 1: Description
+- Vulnerability 2: Description
+Do not use markdown formatting or backticks.""",
+            "explanation": f"Explain what this {request.language} code does in simple terms. Include the purpose and how it works. Do not use markdown formatting."
         }
         
         prompt = prompts.get(request.analysis_type, prompts["explanation"])
         
         # Call OpenAI
         response = await openai.ChatCompletion.acreate(
-            model="gpt-4",
+            model="gpt-4.1-mini",
             messages=[
                 {"role": "system", "content": f"You are an expert {request.language} code analyzer."},
                 {"role": "user", "content": f"{prompt}\n\nCode:\n```{request.language}\n{request.code}\n```"}
@@ -214,15 +251,26 @@ async def analyze_code(request: CodeAnalysisRequest):
         # Parse issues if it's a bug/security analysis
         issues = []
         if request.analysis_type in ["bugs", "security", "performance"]:
-            # Simple parsing - in production, use structured output
             lines = analysis.split('\n')
+            in_issues_section = False
             for line in lines:
-                if any(keyword in line.lower() for keyword in ['line', 'issue', 'error', 'problem']):
-                    issues.append(line.strip())
+                line = line.strip()
+                if any(keyword in line.upper() for keyword in ['ISSUES:', 'VULNERABILITIES:', 'IMPROVEMENTS:']):
+                    in_issues_section = True
+                    continue
+                if in_issues_section and line.startswith('- '):
+                    issue = line[2:].strip()  # Remove the "- " prefix
+                    # Filter out "no issues" type messages
+                    if issue and not issue.startswith('```'):
+                        no_issue_keywords = ['no issues', 'no vulnerabilities', 'no improvements', 
+                                           'no performance issues', 'no security', 'no bugs',
+                                           'there are no', 'none found', 'none present']
+                        if not any(keyword in issue.lower() for keyword in no_issue_keywords):
+                            issues.append(issue)
         
         result = {
             "analysis": analysis,
-            "issues": issues,
+            "issues": issues[:5],  # Limit to 5 issues
             "severity": "medium" if issues else "low"
         }
         
@@ -233,13 +281,14 @@ async def analyze_code(request: CodeAnalysisRequest):
         
     except Exception as e:
         logger.error(f"OpenAI API error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception(e)
+        return {"analysis": f"Error: {str(e)}", "issues": []}
 
 @app.post("/natural-to-code")
 async def natural_language_to_code(request: NaturalLanguageRequest):
     """Convert natural language description to code"""
     if not openai.api_key:
-        return {"code": "# AI service not configured", "explanation": ""}
+        return {"code": "# AI service not configured - add OPENAI_API_KEY to .env", "explanation": ""}
     
     try:
         # Create prompt
@@ -249,11 +298,13 @@ async def natural_language_to_code(request: NaturalLanguageRequest):
         
 Description: {request.description}{context_part}
 
-Provide clean, well-commented code that implements the described functionality. Include error handling where appropriate."""
+Return ONLY the code implementation, no explanations, no markdown formatting, no backticks.
+The code should be clean, well-commented, and include error handling where appropriate.
+DO NOT wrap the code in markdown code blocks."""
 
         # Call OpenAI
         response = await openai.ChatCompletion.acreate(
-            model="gpt-4",
+            model="gpt-4.1-mini",
             messages=[
                 {"role": "system", "content": f"You are an expert {request.language} programmer. Generate clean, efficient code."},
                 {"role": "user", "content": prompt}
@@ -264,7 +315,7 @@ Provide clean, well-commented code that implements the described functionality. 
         
         generated_code = response.choices[0].message.content
         
-        # Extract code from markdown if wrapped
+        # Extract code from markdown if wrapped (despite our instructions)
         if "```" in generated_code:
             import re
             code_match = re.search(r'```(?:\w+)?\n(.*?)\n```', generated_code, re.DOTALL)
@@ -278,7 +329,8 @@ Provide clean, well-commented code that implements the described functionality. 
         
     except Exception as e:
         logger.error(f"OpenAI API error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception(e)
+        return {"code": f"# Error: {str(e)}", "explanation": "Error generating code"}
 
 @app.get("/health")
 async def health():

@@ -156,24 +156,55 @@ function App() {
             column: position.column
           });
         }
-      }, 500); // Debounce AI calls
+      }, 1000); // Increased to 1 second delay
     });
   };
 
   // Handle accepting AI suggestion
-  const handleAcceptSuggestion = (suggestion) => {
+  const handleAcceptSuggestion = (suggestion, isNaturalLanguage = false) => {
     if (!editorRef.current) return;
     
     const editor = editorRef.current;
     const position = editor.getPosition();
     if (position) {
-      editor.executeEdits('ai-suggestion', [{
-        range: new window.monaco.Range(
+      let range;
+      
+      if (isNaturalLanguage) {
+        // For natural language to code - always insert on new line
+        const model = editor.getModel();
+        const currentLineNumber = position.lineNumber;
+        
+        // Insert a new line after current position
+        editor.executeEdits('ai-newline', [{
+          range: new window.monaco.Range(
+            currentLineNumber,
+            model.getLineMaxColumn(currentLineNumber),
+            currentLineNumber,
+            model.getLineMaxColumn(currentLineNumber)
+          ),
+          text: '\n',
+          forceMoveMarkers: true
+        }]);
+        
+        // Insert the generated code on the new line
+        range = new window.monaco.Range(
+          currentLineNumber + 1,
+          1,
+          currentLineNumber + 1,
+          1
+        );
+      } else {
+        // For code completion, insert at cursor
+        range = new window.monaco.Range(
           position.lineNumber,
           position.column,
           position.lineNumber,
           position.column
-        ),
+        );
+      }
+      
+      editor.executeEdits('ai-suggestion', [{
+        range: range,
         text: suggestion,
         forceMoveMarkers: true
       }]);

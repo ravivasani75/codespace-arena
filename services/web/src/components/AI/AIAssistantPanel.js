@@ -31,7 +31,8 @@ const AIAssistantPanel = ({
     if (!nlInput.trim()) return;
     const result = await onNaturalToCode(nlInput, language, code);
     if (result && result.code) {
-      onAcceptSuggestion(result.code);
+      // Pass true to indicate this should replace current line or insert as new block
+      onAcceptSuggestion(result.code, true);
       setNlInput('');
     }
   };
