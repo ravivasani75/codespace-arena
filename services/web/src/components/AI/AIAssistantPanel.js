@@ -1,21 +1,19 @@
 import React, { useState } from 'react';
-import { Bot, Sparkles, Bug, Zap, Shield, HelpCircle, Loader2, ChevronRight } from 'lucide-react';
+import { Bot, Bug, Zap, Shield, HelpCircle, Loader2 } from 'lucide-react';
 
 const AIAssistantPanel = ({ 
   code, 
   language, 
   analysis, 
-  suggestions,
   isLoading,
   onAnalyze,
   onNaturalToCode,
   onAcceptSuggestion
 }) => {
-  const [activeTab, setActiveTab] = useState('suggestions');
+  const [activeTab, setActiveTab] = useState('analysis');
   const [nlInput, setNlInput] = useState('');
 
   const tabs = [
-    { id: 'suggestions', label: 'Suggestions', icon: Sparkles },
     { id: 'analysis', label: 'Analysis', icon: Bug },
     { id: 'natural', label: 'Natural → Code', icon: Bot }
   ];
@@ -31,8 +29,7 @@ const AIAssistantPanel = ({
     if (!nlInput.trim()) return;
     const result = await onNaturalToCode(nlInput, language, code);
     if (result && result.code) {
-      // Pass true to indicate this should replace current line or insert as new block
-      onAcceptSuggestion(result.code, true);
+      onAcceptSuggestion(result.code);
       setNlInput('');
     }
   };
@@ -63,37 +60,6 @@ const AIAssistantPanel = ({
       </div>
 
       <div className="flex-1 overflow-auto">
-        {/* Suggestions Tab */}
-        {activeTab === 'suggestions' && (
-          <div>
-            {isLoading ? (
-              <div className="flex items-center justify-center p-8">
-                <Loader2 className="w-6 h-6 animate-spin text-blue-500" />
-              </div>
-            ) : suggestions.length > 0 ? (
-              <div className="space-y-2">
-                <p className="text-sm text-gray-400 mb-2">Click to insert:</p>
-                {suggestions.map((suggestion, index) => (
-                  <button
-                    key={index}
-                    onClick={() => onAcceptSuggestion(suggestion)}
-                    className="w-full text-left p-3 bg-gray-700 hover:bg-gray-600 rounded-lg transition-colors group"
-                  >
-                    <pre className="text-sm text-gray-300 font-mono whitespace-pre-wrap">
-                      {suggestion}
-                    </pre>
-                    <ChevronRight className="w-4 h-4 text-gray-500 group-hover:text-gray-300 float-right -mt-4" />
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <p className="text-gray-500 text-sm">
-                Start typing to see AI suggestions...
-              </p>
-            )}
-          </div>
-        )}
-
         {/* Analysis Tab */}
         {activeTab === 'analysis' && (
           <div>
@@ -165,7 +131,7 @@ const AIAssistantPanel = ({
                 </>
               ) : (
                 <>
-                  <Sparkles className="w-4 h-4" />
+                  <Bot className="w-4 h-4" />
                   Generate Code
                 </>
               )}

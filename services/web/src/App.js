@@ -51,13 +51,10 @@ function App() {
 
   // AI hook
   const {
-    suggestions,
     isLoading: isAILoading,
     analysis,
-    getCompletions,
     analyzeCode,
-    naturalToCode,
-    clearSuggestions
+    naturalToCode
   } = useAI();
 
   // Handle session creation/joining
@@ -124,12 +121,12 @@ function App() {
     editorRef.current = editor;
     window.monaco = monaco;
     
-    // Track cursor position changes with debouncing
+    // Track cursor position changes for collaboration only
     let cursorTimeout;
     editor.onDidChangeCursorPosition((e) => {
       clearTimeout(cursorTimeout);
       
-      // Update local cursor position for AI
+      // Update local cursor position
       setCursorPosition({
         lineNumber: e.position.lineNumber,
         column: e.position.column
@@ -143,65 +140,37 @@ function App() {
         });
       }, 50);
     });
-    
-    // Track content changes for AI suggestions
-    let aiTimeout;
-    editor.onDidChangeModelContent(() => {
-      clearTimeout(aiTimeout);
-      aiTimeout = setTimeout(() => {
-        const position = editor.getPosition();
-        if (position) {
-          getCompletions(editor.getValue(), language, {
-            lineNumber: position.lineNumber,
-            column: position.column
-          });
-        }
-      }, 1000); // Increased to 1 second delay
-    });
   };
 
-  // Handle accepting AI suggestion
-  const handleAcceptSuggestion = (suggestion, isNaturalLanguage = false) => {
+  // Handle accepting AI suggestion (for natural language only now)
+  const handleAcceptSuggestion = (suggestion) => {
     if (!editorRef.current) return;
     
     const editor = editorRef.current;
     const position = editor.getPosition();
     if (position) {
-      let range;
+      const model = editor.getModel();
+      const currentLineNumber = position.lineNumber;
       
-      if (isNaturalLanguage) {
-        // For natural language to code - always insert on new line
-        const model = editor.getModel();
-        const currentLineNumber = position.lineNumber;
-        
-        // Insert a new line after current position
-        editor.executeEdits('ai-newline', [{
-          range: new window.monaco.Range(
-            currentLineNumber,
-            model.getLineMaxColumn(currentLineNumber),
-            currentLineNumber,
-            model.getLineMaxColumn(currentLineNumber)
-          ),
-          text: '\n',
-          forceMoveMarkers: true
-        }]);
-        
-        // Insert the generated code on the new line
-        range = new window.monaco.Range(
-          currentLineNumber + 1,
-          1,
-          currentLineNumber + 1,
-          1
-        );
-      } else {
-        // For code completion, insert at cursor
-        range = new window.monaco.Range(
-          position.lineNumber,
-          position.column,
-          position.lineNumber,
-          position.column
-        );
-      }
+      // Insert a new line after current position
+      editor.executeEdits('ai-newline', [{
+        range: new window.monaco.Range(
+          currentLineNumber,
+          model.getLineMaxColumn(currentLineNumber),
+          currentLineNumber,
+          model.getLineMaxColumn(currentLineNumber)
+        ),
+        text: '\n',
+        forceMoveMarkers: true
+      }]);
+      
+      // Insert the generated code on the new line
+      const range = new window.monaco.Range(
+        currentLineNumber + 1,
+        1,
+        currentLineNumber + 1,
+        1
+      );
       
       editor.executeEdits('ai-suggestion', [{
         range: range,
@@ -211,7 +180,6 @@ function App() {
       
       // Update code in collaboration
       sendCodeChange(editor.getValue());
-      clearSuggestions();
     }
   };
 
@@ -319,7 +287,6 @@ function App() {
             code={code}
             language={language}
             analysis={analysis}
-            suggestions={suggestions}
             isLoading={isAILoading}
             onAnalyze={analyzeCode}
             onNaturalToCode={naturalToCode}
