@@ -70,13 +70,24 @@ class SessionManager:
                     raise ValueError("Session not found")
             else:
                 raise ValueError("Session not found")
-
-        # Add user to session
+        
+        # Generate unique user ID if not provided
         user_id = user_data.get("id", str(uuid.uuid4()))
         user_data["id"] = user_id
-        user_data["color"] = self._get_user_color(len(self.sessions[session_id]["users"]))
         
-        self.sessions[session_id]["users"].append(user_data)
+        # Check if user already exists in session (prevent duplicates)
+        existing_users = self.sessions[session_id]["users"]
+        existing_user = next((u for u in existing_users if u["id"] == user_id), None)
+        
+        if existing_user:
+            # Update existing user instead of adding duplicate
+            existing_user["name"] = user_data.get("name", existing_user.get("name"))
+            user_data = existing_user
+        else:
+            # New user - assign color and add to session
+            user_data["color"] = self._get_user_color(len(existing_users))
+            self.sessions[session_id]["users"].append(user_data)
+        
         self.connections[session_id].add(websocket)
         
         return {
@@ -126,8 +137,14 @@ class SessionManager:
     def _get_user_color(self, index: int) -> str:
         """Get a unique color for each user"""
         colors = [
-            "#FF6B6B", "#4ECDC4", "#45B7D1", "#96CEB4", 
-            "#FECA57", "#DDA0DD", "#98D8C8", "#F7DC6F"
+            "#4ECDC4",  # Teal
+            "#45B7D1",  # Blue
+            "#96CEB4",  # Green
+            "#FECA57",  # Yellow
+            "#DDA0DD",  # Purple
+            "#FF6B6B",  # Red
+            "#F7DC6F",  # Gold
+            "#98D8C8"   # Mint
         ]
         return colors[index % len(colors)]
 
