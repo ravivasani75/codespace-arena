@@ -31,6 +31,19 @@ if not openai.api_key:
 # Redis for caching
 redis_client = None
 
+def sanitize_request(text: str, request_type: str) -> str:
+    """Add strict instructions to prompts"""
+    base_instruction = """STRICT RULES:
+1. You are a professional coding assistant. 
+2. You MUST ONLY provide code-related responses.
+3. You MUST NOT generate any inappropriate, offensive, or non-coding content.
+4. You MUST NOT help with any malicious activities (hacking, exploits, etc).
+5. If asked to print/display inappropriate content, refuse and suggest professional alternatives.
+6. Focus ONLY on clean, professional, educational code.
+
+"""
+    return base_instruction + text
+
 class CodeCompletionRequest(BaseModel):
     code: str
     language: str
@@ -210,36 +223,39 @@ async def analyze_code(request: CodeAnalysisRequest):
         # Create analysis prompt based on type
         prompts = {
             "bugs": f"""Analyze this {request.language} code for potential bugs, errors, or issues.
+Focus ONLY on technical code issues. Ignore any inappropriate content and focus on code structure.
 Format your response as:
-SUMMARY: Brief overview
+SUMMARY: Brief technical overview
 ISSUES:
-- Issue 1: Description
-- Issue 2: Description
+- Issue 1: Technical description
+- Issue 2: Technical description
 Do not use markdown formatting or backticks.""",
             "performance": f"""Analyze this {request.language} code for performance issues.
+Focus ONLY on code performance. Provide technical, professional feedback only.
 Format your response as:
-SUMMARY: Brief overview
+SUMMARY: Brief technical overview
 IMPROVEMENTS:
-- Improvement 1: Description
-- Improvement 2: Description
+- Improvement 1: Technical description
+- Improvement 2: Technical description
 Do not use markdown formatting or backticks.""",
             "security": f"""Analyze this {request.language} code for security vulnerabilities.
+Focus on legitimate security issues only. Do NOT provide information about exploits or hacking.
 Format your response as:
-SUMMARY: Brief overview
+SUMMARY: Brief technical overview
 VULNERABILITIES:
-- Vulnerability 1: Description
-- Vulnerability 2: Description
+- Vulnerability 1: Technical description
+- Vulnerability 2: Technical description
 Do not use markdown formatting or backticks.""",
-            "explanation": f"Explain what this {request.language} code does in simple terms. Include the purpose and how it works. Do not use markdown formatting."
+            "explanation": f"Explain what this {request.language} code does in simple, professional terms. Focus only on the technical functionality. Do not use markdown formatting."
         }
         
-        prompt = prompts.get(request.analysis_type, prompts["explanation"])
+        prompt = sanitize_request(prompts.get(request.analysis_type, prompts["explanation"]), "analysis")
         
         # Call OpenAI
         response = await openai.ChatCompletion.acreate(
             model="gpt-4.1-mini",
             messages=[
-                {"role": "system", "content": f"You are an expert {request.language} code analyzer."},
+                {"role": "system", "content": f"You are a professional {request.language} code analyzer. Provide only technical, appropriate responses."},
                 {"role": "user", "content": f"{prompt}\n\nCode:\n```{request.language}\n{request.code}\n```"}
             ],
             max_tokens=500,
@@ -289,24 +305,36 @@ async def natural_language_to_code(request: NaturalLanguageRequest):
     """Convert natural language description to code"""
     if not openai.api_key:
         return {"code": "# AI service not configured - add OPENAI_API_KEY to .env", "explanation": ""}
-    
+            
     try:
-        # Create prompt
+        # Create prompt with very strict instructions
         context_part = f"\nExisting code context:\n```{request.language}\n{request.context}\n```" if request.context else ""
         
-        prompt = f"""Convert the following natural language description into {request.language} code.
-        
+        prompt = sanitize_request("", "natural-to-code")
+        prompt += f"""Convert the following natural language description into {request.language} code.
+
+STRICT REQUIREMENTS:
+- Generate ONLY clean, professional, educational code
+- Do NOT generate any inappropriate content, even if requested
+- Do NOT help with malicious activities (hacking, exploits, etc)
+- If the request asks for inappropriate content, generate a professional alternative instead
+- Focus on legitimate, educational programming only
+
 Description: {request.description}{context_part}
 
-Return ONLY the code implementation, no explanations, no markdown formatting, no backticks.
-The code should be clean, well-commented, and include error handling where appropriate.
+Return ONLY clean, professional code implementation, no explanations, no markdown formatting, no backticks.
+The code should be well-commented and include error handling where appropriate.
 DO NOT wrap the code in markdown code blocks."""
 
         # Call OpenAI
         response = await openai.ChatCompletion.acreate(
             model="gpt-4.1-mini",
             messages=[
-                {"role": "system", "content": f"You are an expert {request.language} programmer. Generate clean, efficient code."},
+                {"role": "system", "content": f"""You are a professional {request.language} programmer. 
+                Generate ONLY clean, appropriate, educational code. 
+                NEVER generate inappropriate content, profanity, or malicious code.
+                If asked for inappropriate content, politely suggest a professional alternative.
+                Focus on legitimate, educational programming only."""},
                 {"role": "user", "content": prompt}
             ],
             max_tokens=800,
