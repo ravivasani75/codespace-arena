@@ -2,12 +2,16 @@ import asyncio
 import json
 import uuid
 from datetime import datetime
-from typing import Dict, Set, List
+from typing import Dict, Set, List, Optional
 import redis.asyncio as redis
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 import logging
 
+from ot import (
+    TextOperation, CursorTransformer, create_operation_from_change,
+    position_to_offset, offset_to_position
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -30,6 +34,7 @@ class SessionManager:
         self.sessions: Dict[str, Dict] = {}  # session_id -> session data
         self.connections: Dict[str, Set[WebSocket]] = {}  # session_id -> set of websockets
         self.user_cursors: Dict[str, Dict] = {}  # session_id -> {user_id: cursor_data}
+        self.pending_operations: Dict[str, List[TextOperation]] = {}  # session_id -> list of operations
         
     async def create_session(self, session_id: str = None) -> str:
         """Create a new collaborative session"""
@@ -42,10 +47,12 @@ class SessionManager:
             "users": [],
             "code": "",
             "language": "python",
-            "version": 0  # For OT versioning
+            "version": 0,  # For OT versioning
+            "operations": []  # History of operations
         }
         self.connections[session_id] = set()
         self.user_cursors[session_id] = {}
+        self.pending_operations[session_id] = []
         
         if redis_client:
             await redis_client.set(
@@ -66,6 +73,7 @@ class SessionManager:
                     self.sessions[session_id] = json.loads(session_data)
                     self.connections[session_id] = set()
                     self.user_cursors[session_id] = {}
+                    self.pending_operations[session_id] = []
                 else:
                     raise ValueError("Session not found")
             else:
@@ -118,6 +126,8 @@ class SessionManager:
                     del self.sessions[session_id]
                     if session_id in self.user_cursors:
                         del self.user_cursors[session_id]
+                    if session_id in self.pending_operations:
+                        del self.pending_operations[session_id]
     
     async def broadcast_to_session(self, session_id: str, message: Dict, exclude_ws: WebSocket = None):
         """Broadcast message to all users in a session"""
@@ -235,13 +245,24 @@ async def handle_message(session_id: str, user_id: str, data: Dict, websocket: W
     msg_type = data.get("type")
     
     if msg_type == "code_change":
-        # Handle code changes (OT will be implemented here)
-        await handle_code_change(session_id, user_id, data, websocket)
+        # Handle code changes with OT
+        await handle_code_change_ot(session_id, user_id, data, websocket)
     
     elif msg_type == "cursor_update":
         # Handle cursor position updates
         cursor_data = data.get("cursor", {})
         cursor_data["user_id"] = user_id
+        
+        # Convert line/column to offset for storage
+        if session_id in session_manager.sessions:
+            code = session_manager.sessions[session_id]["code"]
+            if "position" in cursor_data:
+                pos = cursor_data["position"]
+                cursor_data["offset"] = position_to_offset(
+                    code, 
+                    pos.get("lineNumber", 1), 
+                    pos.get("column", 1)
+                )
         
         if session_id in session_manager.user_cursors:
             session_manager.user_cursors[session_id][user_id] = cursor_data
@@ -283,29 +304,67 @@ async def handle_message(session_id: str, user_id: str, data: Dict, websocket: W
             exclude_ws=websocket
         )
 
-async def handle_code_change(session_id: str, user_id: str, data: Dict, websocket: WebSocket):
-    """Handle code changes with basic versioning"""
+async def handle_code_change_ot(session_id: str, user_id: str, data: Dict, websocket: WebSocket):
+    """Handle code changes with Operational Transformation"""
     if session_id not in session_manager.sessions:
         return
     
     session = session_manager.sessions[session_id]
-    
-    # Simple versioning (will be replaced with proper OT)
     change = data.get("change", {})
     
-    # Update code
-    session["code"] = change.get("code", session["code"])
+    # Get the operation from the client
+    operation_data = change.get("operation")
+    if not operation_data:
+        # Fallback: create operation from old/new text
+        old_code = session["code"]
+        new_code = change.get("code", old_code)
+        cursor_pos = change.get("cursor_position", 0)
+        operation = create_operation_from_change(old_code, new_code, cursor_pos)
+    else:
+        operation = TextOperation.from_dict(operation_data)
+    
+    # Apply operation
+    new_code = operation.apply(session["code"])
+    session["code"] = new_code
     session["version"] += 1
     
-    # Broadcast change to others
+    # Transform all other users' cursors
+    transformed_cursors = {}
+    if session_id in session_manager.user_cursors:
+        for uid, cursor_data in session_manager.user_cursors[session_id].items():
+            if uid != user_id and "offset" in cursor_data:
+                # Transform cursor position
+                transformed = CursorTransformer.transform_cursor(
+                    {"offset": cursor_data["offset"]},
+                    operation,
+                    is_own_operation=(uid == user_id)
+                )
+                
+                # Convert back to line/column
+                position = offset_to_position(new_code, transformed["offset"])
+                cursor_data["offset"] = transformed["offset"]
+                cursor_data["position"] = position
+                transformed_cursors[uid] = cursor_data
+    
+    # Update stored cursors
+    for uid, cursor_data in transformed_cursors.items():
+        session_manager.user_cursors[session_id][uid] = cursor_data
+    
+    # Broadcast change to others with transformed cursors
+    broadcast_data = {
+        "type": "code_change",
+        "change": {
+            "code": new_code,
+            "operation": operation.to_dict()
+        },
+        "version": session["version"],
+        "user_id": user_id,
+        "transformed_cursors": transformed_cursors
+    }
+    
     await session_manager.broadcast_to_session(
         session_id,
-        {
-            "type": "code_change",
-            "change": change,
-            "version": session["version"],
-            "user_id": user_id
-        },
+        broadcast_data,
         exclude_ws=websocket
     )
     
