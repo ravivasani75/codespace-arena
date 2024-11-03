@@ -1,6 +1,138 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { WS_BASE_URL } from '../config/constants';
 
+// Simple OT implementation for the frontend
+class TextOperation {
+  constructor() {
+    this.ops = [];
+    this.baseLength = 0;
+    this.targetLength = 0;
+  }
+
+  retain(n) {
+    if (n <= 0) return this;
+    this.baseLength += n;
+    this.targetLength += n;
+    if (this.ops.length > 0 && this.ops[this.ops.length - 1].type === 'retain') {
+      this.ops[this.ops.length - 1].length += n;
+    } else {
+      this.ops.push({ type: 'retain', length: n });
+    }
+    return this;
+  }
+
+  insert(text, position) {
+    if (!text) return this;
+    this.targetLength += text.length;
+    this.ops.push({ type: 'insert', text, position });
+    return this;
+  }
+
+  delete(n, position) {
+    if (n <= 0) return this;
+    this.baseLength += n;
+    this.ops.push({ type: 'delete', length: n, position });
+    return this;
+  }
+
+  toDict() {
+    return {
+      ops: this.ops,
+      base_length: this.baseLength,
+      target_length: this.targetLength
+    };
+  }
+
+  static fromDict(data) {
+    const op = new TextOperation();
+    op.ops = data.ops || [];
+    op.baseLength = data.base_length || 0;
+    op.targetLength = data.target_length || 0;
+    return op;
+  }
+}
+
+// Create operation from text change
+function createOperationFromChange(oldText, newText, cursorPos = 0) {
+  const op = new TextOperation();
+  
+  // Find common prefix
+  let prefixLen = 0;
+  const minLen = Math.min(oldText.length, newText.length);
+  while (prefixLen < minLen && oldText[prefixLen] === newText[prefixLen]) {
+    prefixLen++;
+  }
+  
+  // Find common suffix
+  let suffixLen = 0;
+  while (suffixLen < minLen - prefixLen &&
+         oldText[oldText.length - suffixLen - 1] === newText[newText.length - suffixLen - 1]) {
+    suffixLen++;
+  }
+  
+  // Build operation
+  if (prefixLen > 0) {
+    op.retain(prefixLen);
+  }
+  
+  // Delete middle part of old text
+  const deleteLen = oldText.length - prefixLen - suffixLen;
+  if (deleteLen > 0) {
+    op.delete(deleteLen, prefixLen);
+  }
+  
+  // Insert middle part of new text
+  const insertText = newText.substring(prefixLen, newText.length - suffixLen);
+  if (insertText) {
+    op.insert(insertText, prefixLen);
+  }
+  
+  // Retain suffix
+  if (suffixLen > 0) {
+    op.retain(suffixLen);
+  }
+  
+  return op;
+}
+
+// Convert position to offset
+function positionToOffset(text, lineNumber, column) {
+  const lines = text.split('\n');
+  let offset = 0;
+  
+  for (let i = 0; i < Math.min(lineNumber - 1, lines.length); i++) {
+    offset += lines[i].length + 1; // +1 for newline
+  }
+  
+  if (lineNumber <= lines.length) {
+    offset += column - 1;
+  }
+  
+  return offset;
+}
+
+// Convert offset to position
+function offsetToPosition(text, offset) {
+  const lines = text.split('\n');
+  let currentOffset = 0;
+  
+  for (let i = 0; i < lines.length; i++) {
+    if (currentOffset + lines[i].length >= offset) {
+      return {
+        lineNumber: i + 1,
+        column: offset - currentOffset + 1
+      };
+    }
+    currentOffset += lines[i].length + 1; // +1 for newline
+  }
+  
+  // Beyond end of text
+  return {
+    lineNumber: lines.length,
+    column: lines[lines.length - 1].length + 1
+  };
+}
+
 export const useCollaboration = (sessionId, userName = 'Anonymous') => {
   const [connected, setConnected] = useState(false);
   const [users, setUsers] = useState([]);
@@ -10,6 +142,8 @@ export const useCollaboration = (sessionId, userName = 'Anonymous') => {
   const wsRef = useRef(null);
   const userIdRef = useRef(null);
   const reconnectTimeoutRef = useRef(null);
+  const lastCodeRef = useRef('');
+  const pendingOperationRef = useRef(null);
 
   // Generate random user ID
   const getUserId = () => {
@@ -49,7 +183,9 @@ export const useCollaboration = (sessionId, userName = 'Anonymous') => {
           // Initial state when joining
           console.log('Joined event received:', message.data);
           setUsers(message.data.users || []);
-          setCode(message.data.session.code || '');
+          const initialCode = message.data.session.code || '';
+          setCode(initialCode);
+          lastCodeRef.current = initialCode;
           setLanguage(message.data.session.language || 'python');
           break;
         
@@ -70,7 +206,17 @@ export const useCollaboration = (sessionId, userName = 'Anonymous') => {
         case 'code_change':
           // Apply code change from another user
           if (message.user_id !== getUserId()) {
-            setCode(message.change.code);
+            const newCode = message.change.code;
+            setCode(newCode);
+            lastCodeRef.current = newCode;
+            
+            // Update transformed cursors
+            if (message.transformed_cursors) {
+              setCursors(prev => ({
+                ...prev,
+                ...message.transformed_cursors
+              }));
+            }
           }
           break;
         
@@ -111,39 +257,42 @@ export const useCollaboration = (sessionId, userName = 'Anonymous') => {
     };
   }, [sessionId, userName]);
 
-  // Send code change with operation details
-  const sendCodeChange = useCallback((newCode, changes = null) => {
+  // Send code change with OT
+  const sendCodeChange = useCallback((newCode, cursorPosition = null) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
-      // Calculate the change operation for cursor transformation
-      let operation = null;
-      if (changes && changes.length > 0) {
-        const change = changes[0]; // Handle first change for simplicity
-        operation = {
-          rangeOffset: change.rangeOffset,
-          rangeLength: change.rangeLength,
-          text: change.text,
-          forceMoveMarkers: false
-        };
-      }
+      const oldCode = lastCodeRef.current;
+      
+      // Create operation
+      const operation = createOperationFromChange(oldCode, newCode, cursorPosition);
       
       wsRef.current.send(JSON.stringify({
         type: 'code_change',
         change: {
           code: newCode,
-          operation: operation
+          operation: operation.toDict(),
+          cursor_position: cursorPosition
         }
       }));
+      
       setCode(newCode);
+      lastCodeRef.current = newCode;
     }
   }, []);
 
   // Send cursor update
   const sendCursorUpdate = useCallback((position) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
+      const offset = positionToOffset(
+        lastCodeRef.current,
+        position.lineNumber,
+        position.column
+      );
+      
       wsRef.current.send(JSON.stringify({
         type: 'cursor_update',
         cursor: {
           position,
+          offset,
           user_id: getUserId()
         }
       }));
