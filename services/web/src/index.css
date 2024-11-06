@@ -20,9 +20,11 @@ code {
 
 /* Other user cursor styles */
 .other-user-cursor {
-  background-color: rgba(0, 0, 0, 0.1);
+  position: relative;
+  background-color: transparent !important;
   border-left: 2px solid #333;
   animation: cursor-blink 1.5s ease-in-out infinite;
+  margin-left: -1px !important;
 }
 
 @keyframes cursor-blink {
@@ -30,44 +32,57 @@ code {
   50% { opacity: 1; }
 }
 
-/* Cursor colors */
-.cursor-color-0 {
-  background-color: rgba(78, 205, 196, 0.3) !important;
-  border-left: 2px solid #4ECDC4 !important;
+/* Cursor colors with higher specificity */
+.monaco-editor .other-user-cursor.cursor-color-0 {
+  background-color: rgba(78, 205, 196, 0.2) !important;
+  border-left-color: #4ECDC4 !important;
+  box-shadow: 0 0 3px rgba(78, 205, 196, 0.5);
 }
 
-.cursor-color-1 {
-  background-color: rgba(69, 183, 209, 0.3) !important;
-  border-left: 2px solid #45B7D1 !important;
+.monaco-editor .other-user-cursor.cursor-color-1 {
+  background-color: rgba(69, 183, 209, 0.2) !important;
+  border-left-color: #45B7D1 !important;
+  box-shadow: 0 0 3px rgba(69, 183, 209, 0.5);
 }
 
-.cursor-color-2 {
-  background-color: rgba(150, 206, 180, 0.3) !important;
-  border-left: 2px solid #96CEB4 !important;
+.monaco-editor .other-user-cursor.cursor-color-2 {
+  background-color: rgba(150, 206, 180, 0.2) !important;
+  border-left-color: #96CEB4 !important;
+  box-shadow: 0 0 3px rgba(150, 206, 180, 0.5);
 }
 
-.cursor-color-3 {
-  background-color: rgba(254, 202, 87, 0.3) !important;
-  border-left: 2px solid #FECA57 !important;
+.monaco-editor .other-user-cursor.cursor-color-3 {
+  background-color: rgba(254, 202, 87, 0.2) !important;
+  border-left-color: #FECA57 !important;
+  box-shadow: 0 0 3px rgba(254, 202, 87, 0.5);
 }
 
-.cursor-color-4 {
-  background-color: rgba(221, 160, 221, 0.3) !important;
-  border-left: 2px solid #DDA0DD !important;
+.monaco-editor .other-user-cursor.cursor-color-4 {
+  background-color: rgba(221, 160, 221, 0.2) !important;
+  border-left-color: #DDA0DD !important;
+  box-shadow: 0 0 3px rgba(221, 160, 221, 0.5);
 }
 
-/* Cursor name labels */
-.cursor-name-label {
+/* Cursor name labels with smooth appearance */
+.monaco-editor .cursor-name-label {
   padding: 2px 6px !important;
   border-radius: 3px !important;
   font-size: 11px !important;
-  font-weight: bold !important;
+  font-weight: 600 !important;
   color: white !important;
   margin-left: 4px !important;
   display: inline-block !important;
-  line-height: 1 !important;
+  line-height: 1.2 !important;
   position: relative !important;
-  top: -1px !important;
+  top: -2px !important;
+  white-space: nowrap !important;
+  opacity: 0.9 !important;
+  transition: opacity 0.2s ease !important;
+}
+
+/* Label hover effect */
+.monaco-editor .cursor-name-label:hover {
+  opacity: 1 !important;
 }
 
 .cursor-label-color-0 {
@@ -84,10 +99,32 @@ code {
 
 .cursor-label-color-3 {
   background-color: #FECA57 !important;
+  color: #333 !important; /* Dark text for yellow background */
 }
 
 .cursor-label-color-4 {
   background-color: #DDA0DD !important;
+}
+
+/* Selection styles for other users */
+.other-user-selection-0 {
+  background-color: rgba(78, 205, 196, 0.3) !important;
+}
+
+.other-user-selection-1 {
+  background-color: rgba(69, 183, 209, 0.3) !important;
+}
+
+.other-user-selection-2 {
+  background-color: rgba(150, 206, 180, 0.3) !important;
+}
+
+.other-user-selection-3 {
+  background-color: rgba(254, 202, 87, 0.3) !important;
+}
+
+.other-user-selection-4 {
+  background-color: rgba(221, 160, 221, 0.3) !important;
 }
 
 /* Ensure decorations are visible */
@@ -98,4 +135,26 @@ code {
 .monaco-editor .margin-view-overlays .line-decorations,
 .monaco-editor .view-overlays .cdr {
   opacity: 1 !important;
+}
+
+/* Smooth cursor transitions during OT transformations */
+.monaco-editor .other-user-cursor {
+  transition: transform 0.1s ease-out;
+}
+
+/* Prevent cursor decorations from interfering with text selection */
+.monaco-editor .other-user-cursor {
+  pointer-events: none;
+}
+
+.monaco-editor .cursor-name-label {
+  pointer-events: auto;
+}
+
+/* Mobile-friendly cursor labels */
+@media (max-width: 768px) {
+  .monaco-editor .cursor-name-label {
+    font-size: 10px !important;
+    padding: 1px 4px !important;
+  }
 }

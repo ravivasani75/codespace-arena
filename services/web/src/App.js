@@ -21,6 +21,7 @@ function App() {
   const decorationIdsRef = useRef([]);
   const lastCursorsRef = useRef({});
   const [cursorPosition, setCursorPosition] = useState({ lineNumber: 1, column: 1 });
+  const isLocalChangeRef = useRef(false);
   
   // Execution state
   const [output, setOutput] = useState('');
@@ -132,17 +133,45 @@ function App() {
         column: e.position.column
       });
       
-      // Send to other users
-      cursorTimeout = setTimeout(() => {
-        sendCursorUpdate({
-          lineNumber: e.position.lineNumber,
-          column: e.position.column
-        });
-      }, 50);
+      // Only send cursor updates if not during a local change
+      if (!isLocalChangeRef.current) {
+        cursorTimeout = setTimeout(() => {
+          sendCursorUpdate({
+            lineNumber: e.position.lineNumber,
+            column: e.position.column
+          });
+        }, 50);
+      }
+    });
+    
+    // Track when user is typing
+    editor.onDidChangeModelContent((e) => {
+      isLocalChangeRef.current = true;
+      // Reset flag after a short delay
+      setTimeout(() => {
+        isLocalChangeRef.current = false;
+      }, 100);
     });
   };
 
   // Handle accepting AI suggestion (for natural language only now)
+  const handleCodeChange = (value) => {
+    if (!editorRef.current) {
+      sendCodeChange(value || '');
+      return;
+    }
+    
+    // Get current cursor position before sending change
+    const position = editorRef.current.getPosition();
+    const cursorPos = position ? {
+      lineNumber: position.lineNumber,
+      column: position.column
+    } : null;
+    
+    sendCodeChange(value || '', cursorPos);
+  };
+
+  // Handle accepting AI suggestion
   const handleAcceptSuggestion = (suggestion) => {
     if (!editorRef.current) return;
     
@@ -179,7 +208,7 @@ function App() {
       }]);
       
       // Update code in collaboration
-      sendCodeChange(editor.getValue());
+      handleCodeChange(editor.getValue());
     }
   };
 
@@ -189,13 +218,6 @@ function App() {
     
     const editor = editorRef.current;
     const monaco = window.monaco;
-    
-    // Check if cursors actually changed
-    const cursorsChanged = JSON.stringify(cursors) !== JSON.stringify(lastCursorsRef.current);
-    if (!cursorsChanged && decorationIdsRef.current.length > 0) {
-      return;
-    }
-    lastCursorsRef.current = { ...cursors };
     
     // Remove old decorations
     if (decorationIdsRef.current.length > 0) {
@@ -215,18 +237,23 @@ function App() {
       const userIndex = users.findIndex(u => u.id === cursor.user_id);
       const colorIndex = userIndex % 5;
       
+      // Create cursor decoration
       newDecorations.push({
         range: new monaco.Range(
           cursor.position.lineNumber,
           cursor.position.column,
           cursor.position.lineNumber,
-          cursor.position.column + 1
+          cursor.position.column
         ),
         options: {
           className: `other-user-cursor cursor-color-${colorIndex}`,
           hoverMessage: { value: `${user.name} is here` },
-          stickiness: monaco.editor.TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges,
-          zIndex: 100 + userIndex
+          stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+          zIndex: 100 + userIndex,
+          after: {
+            content: ` ${user.name} `,
+            inlineClassName: `cursor-name-label cursor-label-color-${colorIndex}`
+          }
         }
       });
     });
@@ -272,7 +299,7 @@ function App() {
             cursors={cursors}
             onLanguageChange={sendLanguageChange}
             onExecute={executeCode}
-            onCodeChange={(value) => sendCodeChange(value || '')}
+            onCodeChange={handleCodeChange}
             onEditorMount={handleEditorDidMount}
           />
           
