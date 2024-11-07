@@ -30,6 +30,7 @@ if not openai.api_key:
 
 # Redis for caching
 redis_client = None
+REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379")
 
 def sanitize_request(text: str, request_type: str) -> str:
     """Add strict instructions to prompts"""
@@ -43,12 +44,6 @@ def sanitize_request(text: str, request_type: str) -> str:
 
 """
     return base_instruction + text
-
-class CodeCompletionRequest(BaseModel):
-    code: str
-    language: str
-    cursor_position: Dict[str, int]  # {lineNumber, column}
-    context_lines: int = 10
 
 class CodeAnalysisRequest(BaseModel):
     code: str
@@ -65,7 +60,7 @@ async def startup():
     """Initialize Redis connection"""
     global redis_client
     try:
-        redis_client = await redis.from_url("redis://localhost:6379")
+        redis_client = await redis.from_url(REDIS_URL)
         await redis_client.ping()
         logger.info("Connected to Redis")
     except Exception as e:
@@ -110,97 +105,6 @@ async def cache_response(key: str, response: Dict, ttl: int = 3600):
         )
     except Exception as e:
         logger.error(f"Cache set error: {e}")
-
-@app.post("/complete")
-async def code_completion(request: CodeCompletionRequest):
-    """Get code completion suggestions"""
-    if not openai.api_key:
-        return {"suggestions": ["# AI service not configured - add OPENAI_API_KEY to .env"], "error": "AI service not configured"}
-    
-    # Create cache key
-    cache_key = get_cache_key(
-        "completion",
-        f"{request.code}:{request.cursor_position}:{request.language}"
-    )
-    
-    # Check cache
-    cached = await get_cached_response(cache_key)
-    if cached:
-        return cached
-    
-    try:
-        # Extract context around cursor
-        lines = request.code.split('\n')
-        cursor_line = request.cursor_position['lineNumber'] - 1
-        start_line = max(0, cursor_line - request.context_lines)
-        end_line = min(len(lines), cursor_line + request.context_lines)
-        
-        context_before = '\n'.join(lines[start_line:cursor_line + 1])
-        context_after = '\n'.join(lines[cursor_line + 1:end_line])
-        
-        # Create prompt
-        prompt = f"""You are a code completion assistant. Given the following {request.language} code context, suggest the next logical code completion.
-
-Code before cursor:
-```{request.language}
-{context_before}
-```
-
-Code after cursor:
-```{request.language}
-{context_after}
-```
-
-Provide exactly 3 code completion suggestions. Each suggestion should be a single line or small code snippet that would naturally follow at the cursor position. 
-DO NOT include markdown formatting, DO NOT include backticks, DO NOT include language identifiers.
-Return ONLY the raw code, one suggestion per line.
-Example format:
-    return result
-    raise ValueError("Invalid input")
-    print(f"Result: {{result}}")"""
-
-        # Call OpenAI
-        response = await openai.ChatCompletion.acreate(
-            model="gpt-4.1-mini",
-            messages=[
-                {"role": "system", "content": "You are a helpful code completion assistant."},
-                {"role": "user", "content": prompt}
-            ],
-            max_tokens=150,
-            temperature=0.3,
-            n=1
-        )
-        
-        # Parse suggestions - clean up any markdown artifacts
-        suggestions_text = response.choices[0].message.content
-        suggestions = []
-        for line in suggestions_text.split('\n'):
-            line = line.strip()
-            # Skip markdown artifacts
-            if line and not line.startswith('```') and not line == request.language:
-                # Remove any leading markdown list markers
-                line = line.lstrip('- ').lstrip('* ').lstrip('1. ').lstrip('2. ').lstrip('3. ')
-                suggestions.append(line)
-        
-        # Ensure we have at most 3 non-empty suggestions
-        suggestions = [s for s in suggestions if s][:3]
-        
-        # Always define result
-        result = {
-            "suggestions": suggestions if suggestions else [],
-            "confidence": 0.9 if suggestions else 0.0
-        }
-        
-        # Cache the result only if we have suggestions
-        if suggestions:
-            await cache_response(cache_key, result)
-        
-        return result
-        
-    except Exception as e:
-        logger.error(f"OpenAI API error: {e}")
-        logger.exception(e)  # This will print the full traceback
-        return {"suggestions": [], "error": str(e)}
 
 @app.post("/analyze")
 async def analyze_code(request: CodeAnalysisRequest):

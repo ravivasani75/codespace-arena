@@ -1,3 +1,4 @@
+import os
 import asyncio
 import json
 import uuid
@@ -28,6 +29,7 @@ app.add_middleware(
 
 # Redis for session storage
 redis_client = None
+REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379")
 
 class SessionManager:
     def __init__(self):
@@ -165,7 +167,7 @@ async def startup():
     """Initialize Redis connection"""
     global redis_client
     try:
-        redis_client = await redis.from_url("redis://localhost:6379")
+        redis_client = await redis.from_url(REDIS_URL)
         await redis_client.ping()
         logger.info("Connected to Redis")
     except Exception as e:
