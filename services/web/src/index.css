@@ -139,11 +139,7 @@ code {
 
 /* Smooth cursor transitions during OT transformations */
 .monaco-editor .other-user-cursor {
-  transition: transform 0.1s ease-out;
-}
-
-/* Prevent cursor decorations from interfering with text selection */
-.monaco-editor .other-user-cursor {
+  transition: none !important;
   pointer-events: none;
 }
 
@@ -152,9 +148,17 @@ code {
 }
 
 /* Mobile-friendly cursor labels */
-@media (max-width: 768px) {
+@media (max-width: 768px) { 
   .monaco-editor .cursor-name-label {
     font-size: 10px !important;
     padding: 1px 4px !important;
   }
+}
+
+.monaco-editor .other-user-cursor.cursor-stable {
+  transition: transform 0.15s ease-out !important;
+}
+
+.monaco-editor .view-lines {
+  transition: none !important;
 }

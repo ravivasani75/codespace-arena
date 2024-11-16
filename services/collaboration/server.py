@@ -37,12 +37,19 @@ class SessionManager:
         self.connections: Dict[str, Set[WebSocket]] = {}  # session_id -> set of websockets
         self.user_cursors: Dict[str, Dict] = {}  # session_id -> {user_id: cursor_data}
         self.pending_operations: Dict[str, List[TextOperation]] = {}  # session_id -> list of operations
-        
+        self.session_locks: Dict[str, asyncio.Lock] = {}  
+
+    def get_session_lock(self, session_id: str) -> asyncio.Lock:
+        """Get or create a lock for a session"""
+        if session_id not in self.session_locks:
+            self.session_locks[session_id] = asyncio.Lock()
+        return self.session_locks[session_id]
+
     async def create_session(self, session_id: str = None) -> str:
         """Create a new collaborative session"""
         if not session_id:
             session_id = str(uuid.uuid4())
-        
+
         self.sessions[session_id] = {
             "id": session_id,
             "created_at": datetime.utcnow().isoformat(),
@@ -55,7 +62,7 @@ class SessionManager:
         self.connections[session_id] = set()
         self.user_cursors[session_id] = {}
         self.pending_operations[session_id] = []
-        
+
         if redis_client:
             await redis_client.set(
                 f"session:{session_id}",
@@ -64,7 +71,7 @@ class SessionManager:
             )
 
         return session_id
-    
+
     async def join_session(self, session_id: str, websocket: WebSocket, user_data: Dict) -> Dict:
         """Join an existing session"""
         if session_id not in self.sessions:
@@ -80,15 +87,15 @@ class SessionManager:
                     raise ValueError("Session not found")
             else:
                 raise ValueError("Session not found")
-        
+
         # Generate unique user ID if not provided
         user_id = user_data.get("id", str(uuid.uuid4()))
         user_data["id"] = user_id
-        
+
         # Check if user already exists in session (prevent duplicates)
         existing_users = self.sessions[session_id]["users"]
         existing_user = next((u for u in existing_users if u["id"] == user_id), None)
-        
+
         if existing_user:
             # Update existing user instead of adding duplicate
             existing_user["name"] = user_data.get("name", existing_user.get("name"))
@@ -97,31 +104,41 @@ class SessionManager:
             # New user - assign color and add to session
             user_data["color"] = self._get_user_color(len(existing_users))
             self.sessions[session_id]["users"].append(user_data)
-        
+
         self.connections[session_id].add(websocket)
-        
+
+        if user_id not in self.user_cursors.get(session_id, {}):
+            initial_cursor = {
+                "user_id": user_id,
+                "position": {"lineNumber": 1, "column": 1},
+                "offset": 0
+            }
+            if session_id not in self.user_cursors:
+                self.user_cursors[session_id] = {}
+            self.user_cursors[session_id][user_id] = initial_cursor
+
         return {
             "session": self.sessions[session_id],
             "user": user_data,
             "users": self.sessions[session_id]["users"]
         }
-    
+
     async def leave_session(self, session_id: str, websocket: WebSocket, user_id: str):
         """Leave a session"""
         if session_id in self.connections:
             self.connections[session_id].discard(websocket)
-            
+
             # Remove user from session
             if session_id in self.sessions:
                 self.sessions[session_id]["users"] = [
                     u for u in self.sessions[session_id]["users"] 
                     if u.get("id") != user_id
                 ]
-                
+
                 # Remove user cursor
                 if session_id in self.user_cursors:
                     self.user_cursors[session_id].pop(user_id, None)
-                
+
                 # Clean up empty sessions
                 if not self.connections[session_id]:
                     del self.connections[session_id]
@@ -130,7 +147,7 @@ class SessionManager:
                         del self.user_cursors[session_id]
                     if session_id in self.pending_operations:
                         del self.pending_operations[session_id]
-    
+
     async def broadcast_to_session(self, session_id: str, message: Dict, exclude_ws: WebSocket = None):
         """Broadcast message to all users in a session"""
         if session_id in self.connections:
@@ -141,11 +158,11 @@ class SessionManager:
                         await ws.send_json(message)
                     except:
                         disconnected.add(ws)
-            
+
             # Clean up disconnected websockets
             for ws in disconnected:
                 self.connections[session_id].discard(ws)
-    
+
     def _get_user_color(self, index: int) -> str:
         """Get a unique color for each user"""
         colors = [
@@ -191,25 +208,30 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
     """WebSocket endpoint for real-time collaboration"""
     await websocket.accept()
     user_id = None
-    
+
     try:
         # Wait for user identification
         data = await websocket.receive_json()
         if data.get("type") != "join":
             await websocket.close()
             return
-        
+
         # Join session
         user_data = data.get("user", {})
         result = await session_manager.join_session(session_id, websocket, user_data)
         user_id = result["user"]["id"]
         
         # Send initial state
+        initial_cursors = session_manager.user_cursors.get(session_id, {})
+
         await websocket.send_json({
             "type": "joined",
-            "data": result
+            "data": {
+                **result,
+                "cursors": initial_cursors  # Include current cursor positions
+            }
         })
-        
+
         # Notify others
         await session_manager.broadcast_to_session(
             session_id,
@@ -219,12 +241,12 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
             },
             exclude_ws=websocket
         )
-        
+
         # Handle messages
         while True:
             data = await websocket.receive_json()
             await handle_message(session_id, user_id, data, websocket)
-            
+
     except WebSocketDisconnect:
         logger.info(f"User {user_id} disconnected from session {session_id}")
     except Exception as e:
@@ -245,30 +267,36 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
 async def handle_message(session_id: str, user_id: str, data: Dict, websocket: WebSocket):
     """Handle different types of collaboration messages"""
     msg_type = data.get("type")
-    
+
     if msg_type == "code_change":
         # Handle code changes with OT
         await handle_code_change_ot(session_id, user_id, data, websocket)
-    
+
     elif msg_type == "cursor_update":
         # Handle cursor position updates
         cursor_data = data.get("cursor", {})
         cursor_data["user_id"] = user_id
-        
+
         # Convert line/column to offset for storage
         if session_id in session_manager.sessions:
             code = session_manager.sessions[session_id]["code"]
             if "position" in cursor_data:
                 pos = cursor_data["position"]
-                cursor_data["offset"] = position_to_offset(
-                    code, 
-                    pos.get("lineNumber", 1), 
-                    pos.get("column", 1)
-                )
-        
-        if session_id in session_manager.user_cursors:
-            session_manager.user_cursors[session_id][user_id] = cursor_data
-        
+                try:
+                    cursor_data["offset"] = position_to_offset(
+                        code, 
+                        max(1, pos.get("lineNumber", 1)), 
+                        max(1, pos.get("column", 1))
+                    )
+                except Exception as e:
+                    logger.error(f"Failed to convert cursor position: {e}")
+                    cursor_data["offset"] = 0
+
+        # Store cursor data
+        if session_id not in session_manager.user_cursors:
+            session_manager.user_cursors[session_id] = {}
+        session_manager.user_cursors[session_id][user_id] = cursor_data
+
         # Broadcast cursor update
         await session_manager.broadcast_to_session(
             session_id,
@@ -278,7 +306,7 @@ async def handle_message(session_id: str, user_id: str, data: Dict, websocket: W
             },
             exclude_ws=websocket
         )
-    
+
     elif msg_type == "selection_update":
         # Handle selection updates
         await session_manager.broadcast_to_session(
@@ -290,12 +318,12 @@ async def handle_message(session_id: str, user_id: str, data: Dict, websocket: W
             },
             exclude_ws=websocket
         )
-    
+
     elif msg_type == "language_change":
         # Handle language change
         if session_id in session_manager.sessions:
             session_manager.sessions[session_id]["language"] = data.get("language")
-            
+
         await session_manager.broadcast_to_session(
             session_id,
             {
@@ -310,73 +338,126 @@ async def handle_code_change_ot(session_id: str, user_id: str, data: Dict, webso
     """Handle code changes with Operational Transformation"""
     if session_id not in session_manager.sessions:
         return
-    
+
     session = session_manager.sessions[session_id]
     change = data.get("change", {})
+    client_version = data.get("version", 0)
     
-    # Get the operation from the client
-    operation_data = change.get("operation")
-    if not operation_data:
-        # Fallback: create operation from old/new text
-        old_code = session["code"]
-        new_code = change.get("code", old_code)
-        cursor_pos = change.get("cursor_position", 0)
-        operation = create_operation_from_change(old_code, new_code, cursor_pos)
-    else:
-        operation = TextOperation.from_dict(operation_data)
+    # Lock for this session to prevent race conditions
+    session_lock = session_manager.get_session_lock(session_id)
     
-    # Apply operation
-    new_code = operation.apply(session["code"])
-    session["code"] = new_code
-    session["version"] += 1
-    
-    # Transform all other users' cursors
+    async with session_lock:
+        try:
+            # Get the current state
+            server_code = session["code"]
+            server_version = session["version"]
+            
+            # Check if client is behind
+            if client_version < server_version:
+                # Client is behind, send resync
+                await websocket.send_json({
+                    "type": "resync",
+                    "code": server_code,
+                    "version": server_version
+                })
+                return
+            
+            # Get the operation from the client
+            operation_data = change.get("operation")
+            if not operation_data:
+                logger.error("No operation data received")
+                await websocket.send_json({
+                    "type": "resync",
+                    "code": server_code,
+                    "version": server_version
+                })
+                return
+                
+            operation = TextOperation.from_dict(operation_data)
+            
+            # Verify operation base length matches current document
+            if operation.base_length != len(server_code):
+                logger.warning(f"Operation base length mismatch: op_base={operation.base_length}, doc_len={len(server_code)}")
+                
+                # Send resync instead of trying to recover
+                await websocket.send_json({
+                    "type": "resync",
+                    "code": server_code,
+                    "version": server_version
+                })
+                return
+            
+            # Apply operation
+            new_code = operation.apply(server_code)
+            session["code"] = new_code
+            session["version"] += 1
+            
+        except Exception as e:
+            logger.error(f"Failed to apply operation: {e}")
+            # Send current state back to client to resync
+            await websocket.send_json({
+                "type": "resync",
+                "code": session["code"],
+                "version": session["version"]
+            })
+            return
+            
+    # Transform all users' cursors
     transformed_cursors = {}
     if session_id in session_manager.user_cursors:
         for uid, cursor_data in session_manager.user_cursors[session_id].items():
-            if uid != user_id and "offset" in cursor_data:
-                # Transform cursor position
-                transformed = CursorTransformer.transform_cursor(
-                    {"offset": cursor_data["offset"]},
-                    operation,
-                    is_own_operation=(uid == user_id)
-                )
-                
-                # Convert back to line/column
-                position = offset_to_position(new_code, transformed["offset"])
-                cursor_data["offset"] = transformed["offset"]
-                cursor_data["position"] = position
-                transformed_cursors[uid] = cursor_data
-    
-    # Update stored cursors
-    for uid, cursor_data in transformed_cursors.items():
-        session_manager.user_cursors[session_id][uid] = cursor_data
-    
-    # Broadcast change to others with transformed cursors
-    broadcast_data = {
-        "type": "code_change",
-        "change": {
-            "code": new_code,
-            "operation": operation.to_dict()
-        },
+            if "offset" in cursor_data:
+                try:
+                    transformed = CursorTransformer.transform_cursor(
+                        {"offset": cursor_data["offset"]},
+                        operation,
+                        is_own_operation=(uid == user_id)
+                    ) 
+                    
+                    new_offset = max(0, min(transformed["offset"], len(new_code)))
+                    position = offset_to_position(new_code, new_offset)
+                    
+                    new_cursor_data = {
+                        "user_id": uid,
+                        "offset": new_offset,
+                        "position": position
+                    }
+                    transformed_cursors[uid] = new_cursor_data
+                    session_manager.user_cursors[session_id][uid] = new_cursor_data
+                    
+                except Exception as e:
+                    logger.error(f"Failed to transform cursor for user {uid}: {e}")
+
+    # Send acknowledgment to the sender
+    await websocket.send_json({
+        "type": "operation_ack",
         "version": session["version"],
-        "user_id": user_id,
-        "transformed_cursors": transformed_cursors
-    }
-    
+        "your_cursor": transformed_cursors.get(user_id)
+    })
+
+    # Broadcast to others
     await session_manager.broadcast_to_session(
         session_id,
-        broadcast_data,
+        {
+            "type": "remote_operation",
+            "operation": operation.to_dict(),
+            "version": session["version"],
+            "user_id": user_id,
+            "transformed_cursors": transformed_cursors
+        },
         exclude_ws=websocket
     )
-    
+
     # Save to Redis
     if redis_client:
-        await redis_client.set(
-            f"session:{session_id}",
-            json.dumps(session),
-            ex=86400
-        )
+        try:
+            await redis_client.set(
+                f"session:{session_id}",
+                json.dumps(session),
+                ex=86400
+            )
+        except Exception as e:
+            logger.error(f"Failed to save session to Redis: {e}")
 
 @app.get("/health")
 async def health():
