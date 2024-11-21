@@ -86,65 +86,59 @@ class TextOperation:
             elif op.type == 'delete':
                 index += op.length
 
-        # Append any remaining text
+        # Append any remaining text 
         result.append(text[index:])
         return ''.join(result)
 
     def compose(self, other: 'TextOperation') -> 'TextOperation':
         """Compose this operation with another operation"""
         if self.target_length != other.base_length:
-            raise ValueError("Cannot compose operations: length mismatch")
-
+            raise ValueError("Cannot compose incompatible operations")
+        
         result = TextOperation()
         ia, ib = 0, 0
-
-        while ia < len(self.ops) or ib < len(other.ops):
-            op1 = self.ops[ia] if ia < len(self.ops) else None
-            op2 = other.ops[ib] if ib < len(other.ops) else None
-
-            if op1 and op1.type == 'delete':
-                result.delete(op1.length, op1.position)
+        opa = self.ops[ia] if ia < len(self.ops) else None
+        opb = other.ops[ib] if ib < len(other.ops) else None
+        
+        while opa or opb:
+            if opa and opa.type == 'delete':
+                result.delete(opa.length, 0)
                 ia += 1
-            elif op2 and op2.type == 'insert':
-                result.insert(op2.text, op2.position)
+                opa = self.ops[ia] if ia < len(self.ops) else None
+            elif opb and opb.type == 'insert':
+                result.insert(opb.text, 0)
                 ib += 1
-            elif op1 and op2:
-                if op1.type == 'retain' and op2.type == 'retain':
-                    length = min(op1.length, op2.length)
+                opb = other.ops[ib] if ib < len(other.ops) else None
+            elif opa and opb:
+                if opa.type == 'retain' and opb.type == 'retain':
+                    length = min(opa.length, opb.length)
                     result.retain(length)
-                    op1.length -= length
-                    op2.length -= length
-                    if op1.length == 0:
-                        ia += 1
-                    if op2.length == 0:
-                        ib += 1
-                elif op1.type == 'insert' and op2.type == 'delete':
-                    length = min(len(op1.text), op2.length)
-                    op1.text = op1.text[length:]
-                    op2.length -= length
-                    if not op1.text:
-                        ia += 1
-                    if op2.length == 0:
-                        ib += 1
-                elif op1.type == 'insert' and op2.type == 'retain':
-                    length = min(len(op1.text), op2.length)
-                    result.insert(op1.text[:length], op1.position)
-                    op1.text = op1.text[length:]
-                    op2.length -= length
-                    if not op1.text:
-                        ia += 1
-                    if op2.length == 0:
-                        ib += 1
-                elif op1.type == 'retain' and op2.type == 'delete':
-                    length = min(op1.length, op2.length)
-                    result.delete(length, op2.position)
-                    op1.length -= length
-                    op2.length -= length
-                    if op1.length == 0:
-                        ia += 1
-                    if op2.length == 0:
-                        ib += 1
-
+                    opa.length -= length
+                    opb.length -= length
+                elif opa.type == 'insert' and opb.type == 'delete':
+                    length = min(len(opa.text), opb.length)
+                    opa.text = opa.text[length:]
+                    opb.length -= length
+                elif opa.type == 'insert' and opb.type == 'retain':
+                    length = min(len(opa.text), opb.length)
+                    result.insert(opa.text[:length], 0)
+                    opa.text = opa.text[length:]
+                    opb.length -= length
+                elif opa.type == 'retain' and opb.type == 'delete':
+                    length = min(opa.length, opb.length)
+                    result.delete(length, 0)
+                    opa.length -= length
+                    opb.length -= length
+                    
+                if opa and (opa.length == 0 or not opa.text):
+                    ia += 1
+                    opa = self.ops[ia] if ia < len(self.ops) else None
+                if opb and (opb.length == 0 or not opb.text):
+                    ib += 1
+                    opb = other.ops[ib] if ib < len(other.ops) else None
+            else:
+                break
+        
         return result
 
     @staticmethod
@@ -153,94 +147,140 @@ class TextOperation:
         apply(apply(doc, op1), op2') = apply(apply(doc, op2), op1')
         """
         if op1.base_length != op2.base_length:
-            print(f"Transform error: op1.base_length={op1.base_length}, op2.base_length={op2.base_length}")
-            print(f"op1: {op1.to_dict()}")
-            print(f"op2: {op2.to_dict()}")
-            raise ValueError("Cannot transform operations with different base lengths")
+            raise ValueError(f"Cannot transform operations with different base lengths: {op1.base_length} != {op2.base_length}")
 
         op1_prime = TextOperation()
         op2_prime = TextOperation()
 
-        ops1 = list(op1.ops)  # Create copies to avoid modifying originals
-        ops2 = list(op2.ops)
+        # Create mutable copies of operations
+        ops1 = []
+        for op in op1.ops:
+            ops1.append({
+                'type': op.type,
+                'length': getattr(op, 'length', 0),
+                'text': getattr(op, 'text', ''),
+                'position': getattr(op, 'position', 0)
+            })
+        
+        ops2 = []
+        for op in op2.ops:
+            ops2.append({
+                'type': op.type,
+                'length': getattr(op, 'length', 0),
+                'text': getattr(op, 'text', ''),
+                'position': getattr(op, 'position', 0)
+            })
+
         i1 = i2 = 0
 
         while i1 < len(ops1) or i2 < len(ops2):
-            # Take next operation from each, if available
-            o1 = ops1[i1] if i1 < len(ops1) else None
-            o2 = ops2[i2] if i2 < len(ops2) else None
-
-            # Handle inserts first (they don't consume base text)
-            if o1 and o1.type == 'insert':
-                op1_prime.insert(o1.text, 0)
-                op2_prime.retain(len(o1.text))
+            # Process inserts first (they have priority)
+            if i1 < len(ops1) and ops1[i1]['type'] == 'insert':
+                op1_prime.insert(ops1[i1]['text'], 0)
+                op2_prime.retain(len(ops1[i1]['text']))
                 i1 += 1
                 continue
 
-            if o2 and o2.type == 'insert':
-                op1_prime.retain(len(o2.text))
-                op2_prime.insert(o2.text, 0)
+            if i2 < len(ops2) and ops2[i2]['type'] == 'insert':
+                op1_prime.retain(len(ops2[i2]['text']))
+                op2_prime.insert(ops2[i2]['text'], 0)
                 i2 += 1
                 continue
 
-            # Handle other operations
-            if not o1 or not o2:
+            if i1 >= len(ops1) or i2 >= len(ops2):
                 break
 
-            if o1.type == 'retain' and o2.type == 'retain':
-                # Both retain
-                length = min(o1.length, o2.length)
+            o1 = ops1[i1]
+            o2 = ops2[i2]
+
+            if o1['type'] == 'retain' and o2['type'] == 'retain':
+                length = min(o1['length'], o2['length'])
                 op1_prime.retain(length)
                 op2_prime.retain(length)
                 
-                o1.length -= length
-                o2.length -= length
+                o1['length'] -= length
+                o2['length'] -= length
                 
-                if o1.length == 0:
+                if o1['length'] == 0:
                     i1 += 1
-                if o2.length == 0:
+                if o2['length'] == 0:
                     i2 += 1
 
-            elif o1.type == 'delete' and o2.type == 'delete':
-                # Both delete the same content
-                length = min(o1.length, o2.length)
+            elif o1['type'] == 'delete' and o2['type'] == 'delete':
+                # Both delete same content - skip in both primes
+                length = min(o1['length'], o2['length'])
                 
-                o1.length -= length
-                o2.length -= length
+                o1['length'] -= length
+                o2['length'] -= length
                 
-                if o1.length == 0:
+                if o1['length'] == 0:
                     i1 += 1
-                if o2.length == 0:
+                if o2['length'] == 0:
                     i2 += 1
 
-            elif o1.type == 'delete' and o2.type == 'retain':
-                # op1 deletes what op2 retains
-                length = min(o1.length, o2.length)
+            elif o1['type'] == 'delete' and o2['type'] == 'retain':
+                length = min(o1['length'], o2['length'])
                 op1_prime.delete(length, 0)
                 
-                o1.length -= length
-                o2.length -= length
+                o1['length'] -= length
+                o2['length'] -= length
                 
-                if o1.length == 0:
+                if o1['length'] == 0:
                     i1 += 1
-                if o2.length == 0:
+                if o2['length'] == 0:
                     i2 += 1
 
-            elif o1.type == 'retain' and o2.type == 'delete':
-                # op1 retains what op2 deletes
-                length = min(o1.length, o2.length)
+            elif o1['type'] == 'retain' and o2['type'] == 'delete':
+                length = min(o1['length'], o2['length'])
                 op2_prime.delete(length, 0)
                 
-                o1.length -= length
-                o2.length -= length
+                o1['length'] -= length
+                o2['length'] -= length
                 
-                if o1.length == 0:
+                if o1['length'] == 0:
                     i1 += 1
-                if o2.length == 0:
+                if o2['length'] == 0:
                     i2 += 1
+            else:
+                raise ValueError(f"Unexpected operation combination: {o1['type']} and {o2['type']}")
+
+        # Ensure we've consumed all operations
+        if i1 < len(ops1) or i2 < len(ops2):
+            raise ValueError("Failed to fully transform operations")
 
         return op1_prime, op2_prime
 
+    def is_noop(self) -> bool:
+        """Check if this operation does nothing"""
+        for op in self.ops:
+            if op.type != 'retain':
+                return False
+        return True
+
+    def validate(self) -> bool:
+        """Validate that this operation is well-formed"""
+        computed_base = 0
+        computed_target = 0
+        
+        for op in self.ops:
+            if op.type == 'retain':
+                if op.length <= 0:
+                    return False
+                computed_base += op.length
+                computed_target += op.length
+            elif op.type == 'insert':
+                if not op.text:
+                    return False
+                computed_target += len(op.text)
+            elif op.type == 'delete':
+                if op.length <= 0:
+                    return False
+                computed_base += op.length
+            else:
+                return False
+        
+        return computed_base == self.base_length and computed_target == self.target_length
+    
     def to_dict(self) -> Dict:
         """Convert to dictionary for JSON serialization"""
         return {

@@ -38,12 +38,13 @@ class SessionManager:
         self.user_cursors: Dict[str, Dict] = {}  # session_id -> {user_id: cursor_data}
         self.pending_operations: Dict[str, List[TextOperation]] = {}  # session_id -> list of operations
         self.session_locks: Dict[str, asyncio.Lock] = {}  
+        self.operation_history: Dict[str, List[Dict]] = {}  
 
     def get_session_lock(self, session_id: str) -> asyncio.Lock:
         """Get or create a lock for a session"""
         if session_id not in self.session_locks:
             self.session_locks[session_id] = asyncio.Lock()
-        return self.session_locks[session_id]
+        return self.session_locks[session_id] 
 
     async def create_session(self, session_id: str = None) -> str:
         """Create a new collaborative session"""
@@ -71,6 +72,29 @@ class SessionManager:
             )
 
         return session_id
+
+    async def add_to_history(self, session_id: str, operation: TextOperation, version: int, user_id: str):
+        """Add operation to history"""
+        if session_id not in self.operation_history:
+            self.operation_history[session_id] = []
+        
+        self.operation_history[session_id].append({
+            'operation': operation.to_dict(),
+            'version': version,
+            'user_id': user_id,
+            'timestamp': datetime.utcnow().isoformat()
+        })
+        
+        # Keep only last 1000 operations for memory efficiency
+        if len(self.operation_history[session_id]) > 1000:
+            self.operation_history[session_id] = self.operation_history[session_id][-1000:]
+
+    async def get_operations_since(self, session_id: str, version: int) -> List[Dict]:
+        """Get all operations after a specific version"""
+        if session_id not in self.operation_history:
+            return []
+        
+        return [op for op in self.operation_history[session_id] if op['version'] > version]
 
     async def join_session(self, session_id: str, websocket: WebSocket, user_data: Dict) -> Dict:
         """Join an existing session"""
@@ -128,25 +152,46 @@ class SessionManager:
         if session_id in self.connections:
             self.connections[session_id].discard(websocket)
 
-            # Remove user from session
             if session_id in self.sessions:
                 self.sessions[session_id]["users"] = [
                     u for u in self.sessions[session_id]["users"] 
                     if u.get("id") != user_id
                 ]
 
-                # Remove user cursor
                 if session_id in self.user_cursors:
                     self.user_cursors[session_id].pop(user_id, None)
 
                 # Clean up empty sessions
                 if not self.connections[session_id]:
                     del self.connections[session_id]
-                    del self.sessions[session_id]
-                    if session_id in self.user_cursors:
-                        del self.user_cursors[session_id]
-                    if session_id in self.pending_operations:
-                        del self.pending_operations[session_id]
+                    await self.cleanup_session(session_id)
+
+    async def cleanup_session(self, session_id: str):
+        """Clean up session data when empty"""
+        if session_id in self.sessions:
+            # Save final state to Redis before cleanup
+            if redis_client:
+                try:
+                    final_state = {
+                        'session': self.sessions[session_id],
+                        'history': self.operation_history.get(session_id, [])[-100:],
+                        'final': True,
+                        'saved_at': datetime.utcnow().isoformat()
+                    }
+                    await redis_client.set(
+                        f"session:{session_id}:final",
+                        json.dumps(final_state),
+                        ex=604800  # Keep for 7 days
+                    )
+                except Exception as e:
+                    logger.error(f"Failed to save final session state: {e}")
+            
+            # Clean up memory
+            del self.sessions[session_id]
+            self.operation_history.pop(session_id, None)
+            self.user_cursors.pop(session_id, None)
+            self.pending_operations.pop(session_id, None)
+            self.session_locks.pop(session_id, None)
 
     async def broadcast_to_session(self, session_id: str, message: Dict, exclude_ws: WebSocket = None):
         """Broadcast message to all users in a session"""
@@ -343,104 +388,145 @@ async def handle_code_change_ot(session_id: str, user_id: str, data: Dict, webso
     change = data.get("change", {})
     client_version = data.get("version", 0)
     
-    # Lock for this session to prevent race conditions
     session_lock = session_manager.get_session_lock(session_id)
+    
+    transformed_cursors = {}
+    operation_applied = False
     
     async with session_lock:
         try:
-            # Get the current state
             server_code = session["code"]
             server_version = session["version"]
-            
-            # Check if client is behind
-            if client_version < server_version:
-                # Client is behind, send resync
-                await websocket.send_json({
-                    "type": "resync",
-                    "code": server_code,
-                    "version": server_version
-                })
-                return
             
             # Get the operation from the client
             operation_data = change.get("operation")
             if not operation_data:
                 logger.error("No operation data received")
                 await websocket.send_json({
-                    "type": "resync",
-                    "code": server_code,
-                    "version": server_version
+                    "type": "error",
+                    "message": "No operation data"
                 })
                 return
                 
-            operation = TextOperation.from_dict(operation_data)
+            client_op = TextOperation.from_dict(operation_data)
             
-            # Verify operation base length matches current document
-            if operation.base_length != len(server_code):
-                logger.warning(f"Operation base length mismatch: op_base={operation.base_length}, doc_len={len(server_code)}")
+            # If client is behind, transform against missed operations
+            if client_version < server_version:
+                logger.info(f"Client at version {client_version}, server at {server_version}")
                 
-                # Send resync instead of trying to recover
+                # Get operations the client hasn't seen
+                missed_ops = await session_manager.get_operations_since(session_id, client_version)
+                
+                if missed_ops:
+                    # Transform client operation against missed operations
+                    transformed_op = client_op
+                    for missed in missed_ops:
+                        missed_op = TextOperation.from_dict(missed['operation'])
+                        try:
+                            transformed_op, _ = TextOperation.transform(transformed_op, missed_op)
+                        except Exception as e:
+                            logger.error(f"Transform failed: {e}")
+                            await websocket.send_json({
+                                "type": "resync",
+                                "code": server_code,
+                                "version": server_version
+                            })
+                            return
+                    
+                    client_op = transformed_op
+            
+            # Verify the operation can be applied to current document
+            if client_op.base_length != len(server_code):
+                logger.error(f"Base length mismatch: op expects {client_op.base_length}, doc is {len(server_code)}")
+                logger.error(f"Client version: {client_version}, Server version: {server_version}")
+                
+                # Send detailed resync with diagnostic info
                 await websocket.send_json({
                     "type": "resync",
                     "code": server_code,
-                    "version": server_version
+                    "version": server_version,
+                    "reason": f"Base length mismatch: {client_op.base_length} != {len(server_code)}",
+                    "diagnostic": {
+                        "client_version": client_version,
+                        "server_version": server_version,
+                        "doc_length": len(server_code),
+                        "op_base_length": client_op.base_length
+                    }
                 })
                 return
             
             # Apply operation
-            new_code = operation.apply(server_code)
+            try:
+                new_code = client_op.apply(server_code)
+            except Exception as e:
+                logger.error(f"Failed to apply operation: {e}")
+                await websocket.send_json({
+                    "type": "resync",
+                    "code": server_code,
+                    "version": server_version,
+                    "reason": f"Failed to apply operation: {str(e)}"
+                })
+                return
+                
             session["code"] = new_code
             session["version"] += 1
+            operation_applied = True
+            
+            # Add to history
+            await session_manager.add_to_history(session_id, client_op, session["version"], user_id)
+            
+            # Transform all users' cursors
+            if session_id in session_manager.user_cursors:
+                for uid, cursor_data in session_manager.user_cursors[session_id].items():
+                    if "offset" in cursor_data:
+                        try:
+                            transformed = CursorTransformer.transform_cursor(
+                                {"offset": cursor_data["offset"]},
+                                client_op,
+                                is_own_operation=(uid == user_id)
+                            )
+                            
+                            new_offset = max(0, min(transformed["offset"], len(new_code)))
+                            position = offset_to_position(new_code, new_offset)
+                            
+                            new_cursor_data = {
+                                "user_id": uid,
+                                "offset": new_offset,
+                                "position": position
+                            }
+                            transformed_cursors[uid] = new_cursor_data
+                            session_manager.user_cursors[session_id][uid] = new_cursor_data
+                            
+                        except Exception as e:
+                            logger.error(f"Failed to transform cursor for user {uid}: {e}")
             
         except Exception as e:
-            logger.error(f"Failed to apply operation: {e}")
-            # Send current state back to client to resync
+            logger.error(f"Unexpected error in handle_code_change_ot: {e}", exc_info=True)
             await websocket.send_json({
-                "type": "resync",
+                "type": "error",
+                "message": str(e),
                 "code": session["code"],
                 "version": session["version"]
             })
             return
-            
-    # Transform all users' cursors
-    transformed_cursors = {}
-    if session_id in session_manager.user_cursors:
-        for uid, cursor_data in session_manager.user_cursors[session_id].items():
-            if "offset" in cursor_data:
-                try:
-                    transformed = CursorTransformer.transform_cursor(
-                        {"offset": cursor_data["offset"]},
-                        operation,
-                        is_own_operation=(uid == user_id)
-                    ) 
-                    
-                    new_offset = max(0, min(transformed["offset"], len(new_code)))
-                    position = offset_to_position(new_code, new_offset)
-                    
-                    new_cursor_data = {
-                        "user_id": uid,
-                        "offset": new_offset,
-                        "position": position
-                    }
-                    transformed_cursors[uid] = new_cursor_data
-                    session_manager.user_cursors[session_id][uid] = new_cursor_data
-                    
-                except Exception as e:
-                    logger.error(f"Failed to transform cursor for user {uid}: {e}")
-
-    # Send acknowledgment to the sender
+    
+    # Only proceed if operation was successfully applied
+    if not operation_applied:
+        return
+        
     await websocket.send_json({
         "type": "operation_ack",
         "version": session["version"],
-        "your_cursor": transformed_cursors.get(user_id)
+        "your_cursor": transformed_cursors.get(user_id),
+        "transform_required": False
     })
-
+    
     # Broadcast to others
     await session_manager.broadcast_to_session(
         session_id,
         {
             "type": "remote_operation",
-            "operation": operation.to_dict(),
+            "operation": client_op.to_dict(),
             "version": session["version"],
             "user_id": user_id,
             "transformed_cursors": transformed_cursors
@@ -456,8 +542,14 @@ async def handle_code_change_ot(session_id: str, user_id: str, data: Dict, webso
                 json.dumps(session),
                 ex=86400
             )
+            recent_history = session_manager.operation_history.get(session_id, [])[-50:]
+            await redis_client.set(
+                f"session:{session_id}:history",
+                json.dumps(recent_history),
+                ex=86400
+            )
         except Exception as e:
-            logger.error(f"Failed to save session to Redis: {e}")
+            logger.error(f"Failed to save to Redis: {e}")
 
 @app.get("/health")
 async def health():

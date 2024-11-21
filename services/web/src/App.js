@@ -142,21 +142,18 @@ function App() {
         if (position) {
           const currentCursor = {
             lineNumber: position.lineNumber,
-            column: position.column
+            column: position.column 
           };
           
-          // Check if position has drifted from what we think it should be
-          if (lastSentPosition && 
-              (Math.abs(lastSentPosition.lineNumber - currentCursor.lineNumber) > 0 ||
-              Math.abs(lastSentPosition.column - currentCursor.column) > 1)) {
-            updateLocalCursor(currentCursor);
+          if (!lastSentPosition || 
+              lastSentPosition.lineNumber !== currentCursor.lineNumber ||
+              lastSentPosition.column !== currentCursor.column) {
             sendCursorUpdate(currentCursor);
             lastSentPosition = currentCursor;
           }
         }
       }
-    }, 1000); // Sync every second
-
+    }, 500);
     
     editor.onDidChangeCursorPosition((e) => {
       // Skip if this is from a content change (we handle that in onChange)
@@ -202,7 +199,6 @@ function App() {
       return;
     }
 
-    // Always get the current cursor position
     let cursorPos = null;
     if (editorRef.current) {
       const position = editorRef.current.getPosition();
@@ -212,11 +208,12 @@ function App() {
           column: position.column
         };
         
-        // Update local cursor immediately
+        // Update local cursor immediately (don't send separate update)
         updateLocalCursor(cursorPos);
       }
     }
 
+    // Send code change with cursor position
     sendCodeChange(value || '', cursorPos);
   };
   

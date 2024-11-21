@@ -219,6 +219,9 @@ export const useCollaboration = (sessionId, userName = 'Anonymous') => {
   const serverCodeRef = useRef(''); // Last acknowledged server state
   const clientVersionRef = useRef(0); // Client's view of the version
   const monacoContentRef = useRef(''); 
+  const lastReconciledPositionRef = useRef(null);
+  const isTypingRef = useRef(false);
+  const typingTimeoutRef = useRef(null);
 
   const localCursorRef = useRef({ lineNumber: 1, column: 1 });
   const editorRef = useRef(null);
@@ -430,110 +433,110 @@ export const useCollaboration = (sessionId, userName = 'Anonymous') => {
             isApplyingRemoteChangeRef.current = true;
             
             const serverOperation = TextOperation.fromDict(message.operation);
-            const transformedServerOp = transformPendingOperations(serverOperation);
             
-            if (transformedServerOp === null) {
-              wsRef.current.send(JSON.stringify({ type: 'request_resync' }));
-              break;
-            } 
+            // Transform all our pending operations against this server operation
+            const transformedPending = [];
+            let transformedServerOp = serverOperation;
             
-            // Get our current cursor from Monaco (most accurate)
-            const currentUserId = getUserId();
-            let ourCurrentCursor = null;
-            if (editorRef.current) {
-              const pos = editorRef.current.getPosition();
-              if (pos) {
-                const offset = positionToOffset(lastCodeRef.current, pos.lineNumber, pos.column);
-                ourCurrentCursor = {
-                  offset,
-                  position: pos
-                };
+            for (const pendingOp of pendingOperationsRef.current) {
+              try {
+                const [transformedPendingOp, newServerOp] = transformOperations(pendingOp, transformedServerOp);
+                transformedPending.push(transformedPendingOp);
+                transformedServerOp = newServerOp;
+              } catch (error) {
+                console.error('Failed to transform pending operation:', error);
+                wsRef.current.send(JSON.stringify({ type: 'request_resync' }));
+                isApplyingRemoteChangeRef.current = false;
+                return;
               }
-            } else {
-              // Fallback to stored cursor
-              ourCurrentCursor = cursors[currentUserId];
             }
             
-            // Transform our cursor
-            let transformedOurCursor = null;
-            if (ourCurrentCursor && ourCurrentCursor.offset !== undefined) {
-              const transformed = CursorTransformer.transformCursor(
-                { offset: ourCurrentCursor.offset },
-                transformedServerOp,
-                false
-              );
-              
-              const newPosition = offsetToPosition(
-                applyOperation(serverCodeRef.current, transformedServerOp), 
-                transformed.offset
-              );
-              
-              transformedOurCursor = {
-                user_id: currentUserId,
-                offset: transformed.offset,
-                position: newPosition
-              };
-            }
+            // Update pending operations with transformed versions
+            pendingOperationsRef.current = transformedPending;
             
-            // Apply the operation
+            // Apply the transformed server operation to our server state
             serverCodeRef.current = applyOperation(serverCodeRef.current, transformedServerOp);
-            
-            let clientCode = serverCodeRef.current;
-            for (const op of pendingOperationsRef.current) {
-              clientCode = applyOperation(clientCode, op);
-            }
-            
-            // Update editor content
-            syncEditorContent(clientCode);
-            lastCodeRef.current = clientCode;
             clientVersionRef.current = message.version;
             
-            // Update all cursors
-            setCursors(prev => {
-              const updated = {};
-              
-              // Start with server-provided cursors
-              if (message.transformed_cursors) {
-                Object.assign(updated, message.transformed_cursors);
-              }
-              
-              // For any cursor not in server update, transform it locally
-              Object.entries(prev).forEach(([userId, cursor]) => {
-                if (!updated[userId] && cursor.offset !== undefined) {
-                  const transformed = CursorTransformer.transformCursor(
-                    { offset: cursor.offset },
-                    transformedServerOp,
-                    false
-                  );
-                  const newPosition = offsetToPosition(clientCode, transformed.offset);
-                  updated[userId] = {
-                    ...cursor,
-                    offset: transformed.offset,
-                    position: newPosition
-                  };
-                }
-              });
-              
-              // Ensure our own cursor is updated
-              if (transformedOurCursor) {
-                updated[currentUserId] = transformedOurCursor;
-              }
-              
-              return updated;
-            });
-            
-            // Set our cursor position in Monaco
-            if (transformedOurCursor && editorRef.current) {
-              setTimeout(() => {
-                if (editorRef.current) {
-                  try {
-                    editorRef.current.setPosition(transformedOurCursor.position);
-                  } catch (e) {
-                    console.error('Failed to set cursor position:', e);
-                  }
-                }
-              }, 0);
+            // Rebuild our local state: server state + pending operations
+            let newLocalCode = serverCodeRef.current;
+            for (const pendingOp of pendingOperationsRef.current) {
+              newLocalCode = applyOperation(newLocalCode, pendingOp);
             }
+            
+            // Transform local cursor position against the server operation
+            const currentUserId = getUserId();
+            let newCursorPosition = localCursorRef.current;
+            
+            if (editorRef.current) {
+              const currentPosition = editorRef.current.getPosition();
+              if (currentPosition) {
+                // Convert to offset for transformation
+                const currentOffset = positionToOffset(
+                  lastCodeRef.current,
+                  currentPosition.lineNumber,
+                  currentPosition.column
+                );
+                
+                // Transform the cursor position
+                const transformedCursor = CursorTransformer.transformCursor(
+                  { offset: currentOffset },
+                  transformedServerOp,
+                  false // This is not our own operation
+                );
+                
+                // Convert back to position
+                newCursorPosition = offsetToPosition(newLocalCode, transformedCursor.offset);
+              }
+            }
+            
+            // Update editor
+            if (editorRef.current && newLocalCode !== monacoContentRef.current) {
+              const model = editorRef.current.getModel();
+              
+              model.pushEditOperations(
+                [],
+                [{
+                  range: model.getFullModelRange(),
+                  text: newLocalCode
+                }],
+                () => null
+              );
+              
+              // Set the transformed cursor position
+              editorRef.current.setPosition(newCursorPosition);
+              
+              monacoContentRef.current = newLocalCode;
+            }
+            
+            lastCodeRef.current = newLocalCode;
+            setCode(newLocalCode);
+            
+            // Update cursors (including our transformed local cursor)
+            if (message.transformed_cursors) {
+              setCursors(prev => ({
+                ...prev,
+                ...message.transformed_cursors,
+                [currentUserId]: {
+                  user_id: currentUserId,
+                  position: newCursorPosition,
+                  offset: positionToOffset(newLocalCode, newCursorPosition.lineNumber, newCursorPosition.column)
+                }
+              }));
+            } else {
+              // Even if no transformed cursors from server, update our local cursor
+              setCursors(prev => ({
+                ...prev,
+                [currentUserId]: {
+                  user_id: currentUserId,
+                  position: newCursorPosition,
+                  offset: positionToOffset(newLocalCode, newCursorPosition.lineNumber, newCursorPosition.column)
+                }
+              }));
+            }
+            
+            // Update local cursor ref
+            localCursorRef.current = newCursorPosition;
             
             isApplyingRemoteChangeRef.current = false;
           }
@@ -541,40 +544,79 @@ export const useCollaboration = (sessionId, userName = 'Anonymous') => {
 
         case 'resync':
           console.warn('Resyncing with server state');
-          pendingOperationsRef.current = [];
-          serverCodeRef.current = message.code;
           
-          // Use sync function
+          // Clear all pending operations
+          pendingOperationsRef.current = [];
+          
+          serverCodeRef.current = message.code;
           syncEditorContent(message.code);
           lastCodeRef.current = message.code;
           monacoContentRef.current = message.code;
           clientVersionRef.current = message.version;
+          
+          // If history is provided, we could replay it for smoother UX
+          if (message.history && message.history.length > 0) {
+            console.log(`Received ${message.history.length} historical operations`);
+          }
+          
           break;
 
         case 'operation_ack':
-          clientVersionRef.current = message.version;
+          const newVersion = message.version;
           
           if (pendingOperationsRef.current.length > 0) {
-            pendingOperationsRef.current.shift();
+            // Remove the acknowledged operation
+            const ackedOp = pendingOperationsRef.current.shift();
+            
+            // Update server state to include this operation
+            serverCodeRef.current = applyOperation(serverCodeRef.current, ackedOp);
+            clientVersionRef.current = newVersion;
           }
           
-          if (pendingOperationsRef.current.length === 0) {
-            serverCodeRef.current = lastCodeRef.current;
-            // Sync the acknowledged state
-            setCode(lastCodeRef.current);
-          }
-          
+          // Update cursor position if provided by server
           if (message.your_cursor) {
             const position = message.your_cursor.position;
             if (position && editorRef.current) {
               localCursorRef.current = position;
+              
+              // Update editor position
+              try {
+                editorRef.current.setPosition(position);
+              } catch (error) {
+                console.error('Error setting cursor position:', error);
+              }
+              
+              // Update cursor in state
+              const currentUserId = getUserId();
+              setCursors(prev => ({
+                ...prev,
+                [currentUserId]: {
+                  user_id: currentUserId,
+                  position: position,
+                  offset: message.your_cursor.offset || positionToOffset(lastCodeRef.current, position.lineNumber, position.column)
+                }
+              }));
             }
           }
+
+          setTimeout(reconcileCursorPosition, 50);
           break;
 
         case 'language_change':
           if (message.user_id !== getUserId()) {
             setLanguage(message.language);
+          }
+          break;
+
+        case 'error':
+          console.error('Server error:', message.message);
+          if (message.code !== undefined && message.version !== undefined) {
+            pendingOperationsRef.current = [];
+            
+            serverCodeRef.current = message.code;
+            syncEditorContent(message.code);
+            lastCodeRef.current = message.code;
+            clientVersionRef.current = message.version;            
           }
           break;
 
@@ -599,68 +641,52 @@ export const useCollaboration = (sessionId, userName = 'Anonymous') => {
     };
   }, [sessionId, userName, updateLocalCursor]);
 
-  // Send code change with OT
-  const sendCodeChange = useCallback((newCode, cursorPosition = null) => {
+  const reconcileCursorPosition = useCallback(() => {
+    if (!editorRef.current || pendingOperationsRef.current.length > 0) {
+      return;
+    }
+    
+    const currentPosition = editorRef.current.getPosition();
+    if (!currentPosition) return;
+    
+    const currentUserId = getUserId();
+    const storedCursor = cursors[currentUserId];
+    
+    if (storedCursor && storedCursor.position) {
+      const storedPos = storedCursor.position;
+      
+      // If positions don't match, trust the stored position
+      if (currentPosition.lineNumber !== storedPos.lineNumber ||
+          currentPosition.column !== storedPos.column) {
+        
+        // Only reconcile if we haven't just done so
+        const reconcileKey = `${storedPos.lineNumber}:${storedPos.column}`;
+        if (lastReconciledPositionRef.current !== reconcileKey) {
+          lastReconciledPositionRef.current = reconcileKey;
+          
+          try {
+            editorRef.current.setPosition(storedPos);
+          } catch (error) {
+            console.error('Failed to reconcile cursor position:', error);
+          }
+        }
+      }
+    }
+  }, [cursors]);
+
+    // Send cursor update
+  const sendCursorUpdate = useCallback((position, force = false) => {
     if (isApplyingRemoteChangeRef.current) {
       return;
     }
     
-    monacoContentRef.current = newCode;
-    
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      const baseCode = serverCodeRef.current || lastCodeRef.current;
-      const operation = createOperationFromChange(baseCode, newCode, cursorPosition);
-      
-      pendingOperationsRef.current.push(operation);
-      
-      let clientCode = serverCodeRef.current || '';
-      for (const op of pendingOperationsRef.current) {
-        clientCode = applyOperation(clientCode, op);
-      }
-      
-      lastCodeRef.current = clientCode;
-      
-      const currentUserId = getUserId();
-      setCursors(prev => {
-        const transformed = {};
-        Object.entries(prev).forEach(([userId, cursor]) => {
-          if (cursor.offset !== undefined) {
-            const transformedCursor = CursorTransformer.transformCursor(
-              { offset: cursor.offset },
-              operation,
-              userId === currentUserId // is own operation
-            );
-            const newPosition = offsetToPosition(newCode, transformedCursor.offset);
-            transformed[userId] = {
-              ...cursor,
-              offset: transformedCursor.offset,
-              position: newPosition
-            };
-          } else {
-            transformed[userId] = cursor;
-          }
-        });
-        return transformed;
-      });
-      
-      wsRef.current.send(JSON.stringify({
-        type: 'code_change',
-        version: clientVersionRef.current,
-        change: {
-          operation: operation.toDict(),
-          cursor_position: cursorPosition
-        }
-      }));
-      
-      if (cursorPosition) {
-        updateLocalCursor(cursorPosition);
-      }
+    // Don't send cursor updates if we have pending operations
+    // The cursor will be sent with the operation acknowledgment
+    if (!force && pendingOperationsRef.current.length > 0) {
+      return;
     }
-  }, [updateLocalCursor, applyOperation]);
-  
-  // Send cursor update
-  const sendCursorUpdate = useCallback((position) => {
-    if (isApplyingRemoteChangeRef.current) {
+
+    if (!force && isTypingRef.current) {
       return;
     }
     
@@ -699,6 +725,82 @@ export const useCollaboration = (sessionId, userName = 'Anonymous') => {
     }
   }, [updateLocalCursor]);
 
+  // Send code change with OT
+  const sendCodeChange = useCallback((newCode, cursorPosition = null) => {
+    if (isApplyingRemoteChangeRef.current) {
+      return; 
+    }
+
+    // Mark as typing
+    isTypingRef.current = true;
+    clearTimeout(typingTimeoutRef.current);
+    typingTimeoutRef.current = setTimeout(() => {
+      isTypingRef.current = false;
+      
+      // Send a cursor update after typing stops
+      if (editorRef.current) {
+        const pos = editorRef.current.getPosition();
+        if (pos) {
+          sendCursorUpdate(pos, true); // Force update after typing
+        }
+      }
+    }, 300); // Consider typing stopped after 300ms of inactivity
+  
+    monacoContentRef.current = newCode;
+    
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      let baseCode = serverCodeRef.current || '';
+      
+      // Apply any pending (unacknowledged) operations to get the expected base
+      for (const pendingOp of pendingOperationsRef.current) {
+        baseCode = applyOperation(baseCode, pendingOp);
+      }
+      
+      // Now create the operation from this base to the new code
+      const operation = createOperationFromChange(baseCode, newCode, cursorPosition);
+      
+      // Validate the operation
+      if (operation.baseLength !== baseCode.length) {
+        console.error('Operation base length mismatch:', operation.baseLength, 'vs', baseCode.length);
+        wsRef.current.send(JSON.stringify({ type: 'request_resync' }));
+        return;
+      }
+      
+      // Add to pending operations immediately
+      pendingOperationsRef.current.push(operation);
+      
+      // Update local state
+      lastCodeRef.current = newCode;
+      setCode(newCode);
+      
+      // Get current cursor position if not provided
+      let actualCursorPos = cursorPosition;
+      if (!actualCursorPos && editorRef.current) {
+        const pos = editorRef.current.getPosition();
+        if (pos) {
+          actualCursorPos = {
+            lineNumber: pos.lineNumber,
+            column: pos.column
+          };
+        }
+      }
+      
+      // Send the operation with the server version it's based on
+      wsRef.current.send(JSON.stringify({
+        type: 'code_change',
+        version: clientVersionRef.current + pendingOperationsRef.current.length - 1,
+        change: {
+          operation: operation.toDict(),
+          cursor_position: actualCursorPos
+        }
+      }));
+      
+      if (actualCursorPos) {
+        updateLocalCursor(actualCursorPos);
+      }
+    }
+  }, [updateLocalCursor, sendCursorUpdate]);
+    
   const transformOperations = useCallback((op1, op2) => {
     // This is a simplified version - you should match the server's transform logic exactly
     const op1Prime = new TextOperation();
