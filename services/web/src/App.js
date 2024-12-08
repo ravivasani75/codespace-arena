@@ -1,13 +1,15 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useCollaboration } from './hooks/useCollaboration';
 import { useAI } from './hooks/useAI';
-import { executionAPI, collaborationAPI } from './services/api';
+import { useCodeExecution } from './hooks/useCodeExecution';
+import { collaborationAPI } from './services/api';
 import SessionSetup from './components/Auth/SessionSetup';
 import AppHeader from './components/Layout/AppHeader';
 import CodeEditor from './components/Editor/CodeEditor';
 import OutputPanel from './components/Execution/OutputPanel';
 import AIAssistantPanel from './components/AI/AIAssistantPanel';
 import FeaturePreview from './components/Layout/FeaturePreview';
+import ErrorBoundary from './components/Layout/ErrorBoundary';
 
 function App() {
   // Session state
@@ -18,14 +20,7 @@ function App() {
 
   // Editor state
   const editorRef = useRef(null);
-
   const isSettingPositionRef = useRef(false);
-
-  // Execution state
-  const [output, setOutput] = useState('');
-  const [error, setError] = useState('');
-  const [isRunning, setIsRunning] = useState(false);
-  const [stats, setStats] = useState(null);
 
   // Extract session ID from URL if present
   useEffect(() => {
@@ -45,10 +40,13 @@ function App() {
     language,
     sendCodeChange,
     sendCursorUpdate,
-    sendLanguageChange, 
+    sendLanguageChange,
     setEditorRef,
     updateLocalCursor
   } = useCollaboration(shouldConnect ? sessionId : null, userName);
+
+  // Code execution hook
+  const { output, error, isRunning, stats, executeCode } = useCodeExecution();
 
   // AI hook
   const {
@@ -83,31 +81,8 @@ function App() {
   };
 
   // Handle code execution
-  const executeCode = async () => {
-    setIsRunning(true);
-    setOutput('');
-    setError('');
-    setStats(null);
-
-    try {
-      console.log('Executing code:', { code: code.substring(0, 50), language });
-      const result = await executionAPI.executeCode(code, language);
-
-      if (result.success) {
-        setOutput(result.output);
-        setStats({
-          executionTime: result.execution_time,
-          memoryUsage: result.memory_usage
-        });
-      } else {
-        setError(result.error);
-      }
-    } catch (err) {
-      console.error('Execution error:', err);
-      setError(`Failed to execute: ${err.message}`);
-    } finally {
-      setIsRunning(false);
-    }
+  const handleExecuteCode = async () => {
+    executeCode(code, language);
   };
 
   // Handle share button click
@@ -127,7 +102,7 @@ function App() {
 
     // Configure editor for better cursor handling
     editor.updateOptions({
-      cursorSmoothCaretAnimation: true, // Changed to true for better UX
+      cursorSmoothCaretAnimation: true,
       cursorBlinking: 'smooth',
       smoothScrolling: true,
     });
@@ -142,39 +117,39 @@ function App() {
         if (position) {
           const currentCursor = {
             lineNumber: position.lineNumber,
-            column: position.column 
+            column: position.column
           };
-          
-          if (!lastSentPosition || 
-              lastSentPosition.lineNumber !== currentCursor.lineNumber ||
-              lastSentPosition.column !== currentCursor.column) {
+
+          if (!lastSentPosition ||
+            lastSentPosition.lineNumber !== currentCursor.lineNumber ||
+            lastSentPosition.column !== currentCursor.column) {
             sendCursorUpdate(currentCursor);
             lastSentPosition = currentCursor;
           }
         }
       }
     }, 500);
-    
+
     editor.onDidChangeCursorPosition((e) => {
       // Skip if this is from a content change (we handle that in onChange)
       if (e.source === 'modelChange') {
         return;
       }
-      
+
       // Check if this is a programmatic change
       if (e.reason === monaco.editor.CursorChangeReason.RecoverFromMarkers) {
         return;
       }
-      
+
       const newPosition = {
         lineNumber: e.position.lineNumber,
         column: e.position.column
       };
-      
+
       // Check if position actually changed
-      if (lastSentPosition && 
-          lastSentPosition.lineNumber === newPosition.lineNumber && 
-          lastSentPosition.column === newPosition.column) {
+      if (lastSentPosition &&
+        lastSentPosition.lineNumber === newPosition.lineNumber &&
+        lastSentPosition.column === newPosition.column) {
         return;
       }
 
@@ -185,7 +160,7 @@ function App() {
       cursorTimeout = setTimeout(() => {
         sendCursorUpdate(newPosition);
         lastSentPosition = newPosition;
-      }, 100); // Increased from 50ms
+      }, 100);
     });
 
     return () => {
@@ -207,7 +182,7 @@ function App() {
           lineNumber: position.lineNumber,
           column: position.column
         };
-        
+
         // Update local cursor immediately (don't send separate update)
         updateLocalCursor(cursorPos);
       }
@@ -216,7 +191,7 @@ function App() {
     // Send code change with cursor position
     sendCodeChange(value || '', cursorPos);
   };
-  
+
   // Handle accepting AI suggestion
   const handleAcceptSuggestion = (suggestion) => {
     if (!editorRef.current) return;
@@ -280,8 +255,8 @@ function App() {
         if (!user || !cursor.position) return;
 
         const position = cursor.position;
-        if (!position.lineNumber || !position.column || 
-            position.lineNumber < 1 || position.column < 1) {
+        if (!position.lineNumber || !position.column ||
+          position.lineNumber < 1 || position.column < 1) {
           return;
         }
 
@@ -350,7 +325,7 @@ function App() {
             cursors={cursors}
             currentUserName={userName}
             onLanguageChange={sendLanguageChange}
-            onExecute={executeCode}
+            onExecute={handleExecuteCode}
             onCodeChange={handleCodeChange}
             onEditorMount={handleEditorDidMount}
           />
@@ -379,4 +354,12 @@ function App() {
   );
 }
 
-export default App;
+function AppWithErrorBoundary() {
+  return (
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
+  );
+}
+
+export default AppWithErrorBoundary;
