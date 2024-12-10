@@ -1,5 +1,5 @@
 import Editor from '@monaco-editor/react';
-import { Play, Loader2, Terminal, ChevronUp } from 'lucide-react';
+import { Play, Loader2, Terminal, ChevronDown } from 'lucide-react';
 import UserPresence from '../Collaboration/UserPresence';
 import { EDITOR_OPTIONS, LANGUAGES } from '../../config/constants';
 
@@ -21,13 +21,14 @@ const CodeEditor = ({
   return (
     <div className={`h-full flex flex-col ${theme === 'dark' ? 'bg-gray-900' : 'bg-white'}`}>
       {/* Editor Header */}
-      <div className={`${theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-gray-100 border-gray-300'} border-b px-4 py-2 flex items-center justify-between`}>
-        <div className="flex items-center gap-3">
-          {/* Language Selector */}
+      <div className={`${theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-gray-100 border-gray-300'} border-b px-2 sm:px-4 py-2 flex items-center justify-between gap-2`}>
+        {/* Left side - Language selector and Run button */}
+        <div className="flex items-center gap-2 flex-1">
+          {/* Language Selector - Compact on mobile */}
           <select
             value={language}
             onChange={(e) => onLanguageChange(e.target.value)}
-            className={`px-3 py-1.5 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer ${theme === 'dark'
+            className={`px-2 sm:px-3 py-1.5 rounded-md text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer ${theme === 'dark'
               ? 'bg-gray-700 text-white border border-gray-600'
               : 'bg-white text-gray-900 border border-gray-300'
               }`}
@@ -39,43 +40,45 @@ const CodeEditor = ({
             ))}
           </select>
 
-          {/* Run Button */}
+          {/* Run Button - Icon only on mobile */}
           <button
             onClick={onExecute}
             disabled={isRunning}
-            className="bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 disabled:from-gray-600 disabled:to-gray-700 text-white px-4 py-1.5 rounded-md flex items-center gap-2 transition-all text-sm font-medium shadow-sm"
+            className="bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 disabled:from-gray-600 disabled:to-gray-700 text-white px-3 sm:px-4 py-1.5 rounded-md flex items-center gap-2 text-xs sm:text-sm font-medium shadow-sm"
           >
             {isRunning ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                Running...
+                <span className="hidden sm:inline">Running...</span>
               </>
             ) : (
               <>
                 <Play className="w-4 h-4" />
-                Run Code
+                <span className="hidden sm:inline">Run Code</span>
+                <span className="sm:hidden">Run</span>
               </>
             )}
           </button>
         </div>
 
-        {/* Output Toggle */}
+        {/* Right side - Output Toggle */}
         <button
           onClick={onToggleOutput}
-          className={`p-1.5 rounded transition-colors flex items-center gap-2 text-sm ${theme === 'dark'
+          className={`p-1.5 rounded transition-colors flex items-center gap-1 text-xs sm:text-sm whitespace-nowrap ${theme === 'dark'
             ? 'hover:bg-gray-700 text-gray-300'
             : 'hover:bg-gray-200 text-gray-700'
             }`}
+          title={showOutputPanel ? 'Hide output panel' : 'Show output panel'}
         >
           {showOutputPanel ? (
             <>
-              <ChevronUp className="w-4 h-4" />
-              <span>Hide Output</span>
+              <ChevronDown className="w-4 h-4" />
+              <span className="hidden sm:inline">Hide Output</span>
             </>
           ) : (
             <>
               <Terminal className="w-4 h-4" />
-              <span>Show Output</span>
+              <span className="hidden sm:inline">Show Output</span>
             </>
           )}
         </button>
@@ -92,18 +95,18 @@ const CodeEditor = ({
           theme={theme === 'dark' ? 'vs-dark' : 'vs'}
           options={{
             ...EDITOR_OPTIONS,
-            fontSize: 14,
-            lineHeight: 22,
+            fontSize: window.innerWidth < 640 ? 12 : 14, // Smaller font on mobile
+            lineHeight: window.innerWidth < 640 ? 20 : 22,
             padding: { top: 16, bottom: 16 },
             cursorBlinking: 'smooth',
             cursorSmoothCaretAnimation: true,
             smoothScrolling: true,
-            minimap: { enabled: true, maxColumn: 80 },
+            minimap: { enabled: window.innerWidth >= 768 }, // Hide minimap on mobile
           }}
         />
 
-        {/* Floating User Presence */}
-        <div className="absolute top-4 right-4 z-10">
+        {/* Floating User Presence - Hide on very small screens */}
+        <div className="absolute top-4 right-4 z-10 hidden sm:block">
           <UserPresence
             users={users}
             cursors={cursors}

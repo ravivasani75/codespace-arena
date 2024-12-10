@@ -21,7 +21,7 @@ function App() {
   const [shouldConnect, setShouldConnect] = useState(false);
 
   // UI state
-  const [showAIPanel, setShowAIPanel] = useState(true);
+  const [showAIPanel, setShowAIPanel] = useState(() => window.innerWidth >= 768);
   const [showOutputPanel, setShowOutputPanel] = useState(true);
   const [isDraggingOutputPanel, setIsDraggingOutputPanel] = useState(false);
   const [outputPanelHeight, setOutputPanelHeight] = useState(200);
@@ -421,7 +421,7 @@ function App() {
     : (theme === 'dark' ? 'bg-gray-700' : 'bg-gray-300');
 
   return (
-    <div className={`min-h-screen ${theme === 'dark' ? 'bg-gray-900 text-gray-100' : 'bg-white text-gray-900'} flex flex-col h-screen overflow-hidden`}>
+    <div className={`min-h-screen ${theme === 'dark' ? 'bg-gray-900 text-gray-100' : 'bg-white text-gray-900'} flex flex-col h-screen overflow-hidden relative`}>
       {/* App Header */}
       <AppHeader
         users={users}
@@ -443,10 +443,13 @@ function App() {
               ? 'bg-gray-800 border-gray-700'
               : 'bg-gray-100 border-gray-300'}
               border-r flex-shrink-0 overflow-hidden
-              ${showAIPanel ? 'w-80' : 'w-12'}`}
+              ${showAIPanel
+              ? 'w-full md:w-80 fixed md:relative inset-0 md:inset-auto z-30 md:z-auto'
+              : 'w-12'
+            }`}
         >
           {showAIPanel ? (
-            <div className="h-full flex flex-col w-80">
+            <div className="h-full flex flex-col w-full md:w-80">
               <div className={`p-4 border-b ${theme === 'dark' ? 'border-gray-700' : 'border-gray-300'} flex items-center justify-between flex-shrink-0`}>
                 <div className="flex items-center gap-2">
                   <Bot className="w-5 h-5 text-blue-500" />
@@ -486,7 +489,7 @@ function App() {
         </div>
 
         {/* Editor and Output Container */}
-        <div className="flex-1 flex flex-col min-w-0 overflow-hidden" ref={mainContainerRef}>
+        <div className={`flex-1 flex flex-col min-w-0 overflow-hidden ${showAIPanel ? 'hidden md:flex' : 'flex'}`} ref={mainContainerRef}>
           {/* Code Editor */}
           <div className="flex-1 min-h-[200px] overflow-hidden">
             <CodeEditor
@@ -559,6 +562,19 @@ function App() {
             </>
           )}
         </div>
+
+        {/* Floating AI Button - Mobile only, shown when panel is closed */}
+        {!showAIPanel && (
+          <button
+            onClick={() => setShowAIPanel(true)}
+            className={`md:hidden fixed bottom-20 right-4 p-3 rounded-full shadow-lg z-20 
+      bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 
+      text-white transform transition-all hover:scale-110 active:scale-95`}
+            title="Open AI Assistant"
+          >
+            <Bot className="w-6 h-6" />
+          </button>
+        )}
       </div>
 
       {/* Status Bar */}

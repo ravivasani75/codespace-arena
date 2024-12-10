@@ -70,7 +70,7 @@ const AIAssistantPanel = ({
                   key={type}
                   onClick={() => onAnalyze(code, language, type)}
                   disabled={isLoading}
-                  className={`group relative flex flex-col items-center gap-2 p-4 rounded-lg disabled:opacity-50 ${theme === 'dark'
+                  className={`group relative flex flex-col items-center gap-2 p-3 md:p-4 rounded-lg disabled:opacity-50 ${theme === 'dark'
                     ? 'bg-gray-700/50 hover:bg-gray-700 border border-gray-600 hover:border-gray-500'
                     : 'bg-gray-100 hover:bg-gray-200 border border-gray-300 hover:border-gray-400'
                     }`}
