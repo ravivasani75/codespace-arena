@@ -1,14 +1,15 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Bot, Bug, Zap, Shield, HelpCircle, Loader2 } from 'lucide-react';
 
-const AIAssistantPanel = ({ 
-  code, 
-  language, 
-  analysis, 
+const AIAssistantPanel = ({
+  code,
+  language,
+  analysis,
   isLoading,
   onAnalyze,
   onNaturalToCode,
-  onAcceptSuggestion
+  onAcceptSuggestion,
+  theme = 'dark'
 }) => {
   const [activeTab, setActiveTab] = useState('analysis');
   const [nlInput, setNlInput] = useState('');
@@ -19,10 +20,10 @@ const AIAssistantPanel = ({
   ];
 
   const analysisTypes = [
-    { type: 'bugs', label: 'Find Bugs', icon: Bug, color: 'text-red-400' },
-    { type: 'performance', label: 'Performance', icon: Zap, color: 'text-yellow-400' },
-    { type: 'security', label: 'Security', icon: Shield, color: 'text-purple-400' },
-    { type: 'explanation', label: 'Explain', icon: HelpCircle, color: 'text-blue-400' }
+    { type: 'bugs', label: 'Find Bugs', icon: Bug, color: theme === 'dark' ? 'text-red-400' : 'text-red-600' },
+    { type: 'performance', label: 'Performance', icon: Zap, color: theme === 'dark' ? 'text-yellow-400' : 'text-yellow-600' },
+    { type: 'security', label: 'Security', icon: Shield, color: theme === 'dark' ? 'text-purple-400' : 'text-purple-600' },
+    { type: 'explanation', label: 'Explain', icon: HelpCircle, color: theme === 'dark' ? 'text-blue-400' : 'text-blue-600' }
   ];
 
   const handleNaturalToCode = async () => {
@@ -35,94 +36,116 @@ const AIAssistantPanel = ({
   };
 
   return (
-    <div className="bg-gray-800 rounded-lg p-4 h-full flex flex-col">
-      <div className="flex items-center gap-2 mb-4">
-        <Bot className="w-5 h-5 text-blue-500" />
-        <h2 className="text-lg font-semibold">AI Assistant</h2>
-      </div>
-
+    <div className="flex flex-col h-full">
       {/* Tabs */}
-      <div className="flex gap-2 mb-4">
-        {tabs.map(tab => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id)}
-            className={`flex items-center gap-1 px-3 py-1 rounded text-sm transition-colors ${
-              activeTab === tab.id 
-                ? 'bg-blue-600 text-white' 
-                : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
-            }`}
-          >
-            <tab.icon className="w-4 h-4" />
-            {tab.label}
-          </button>
-        ))}
+      <div className="px-4 pt-2 pb-4">
+        <div className={`inline-flex p-1 gap-1 w-full ${theme === 'dark' ? 'bg-gray-700/50' : 'bg-gray-200'
+          } rounded-lg`}>
+          {tabs.map(tab => (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-md text-sm font-medium ${activeTab === tab.id
+                ? theme === 'dark'
+                  ? 'bg-gray-800 text-white shadow-sm'
+                  : 'bg-white text-gray-900 shadow-sm'
+                : theme === 'dark'
+                  ? 'text-gray-400 hover:text-gray-200'
+                  : 'text-gray-600 hover:text-gray-900'
+                }`}
+            >
+              <tab.icon className="w-4 h-4" />
+              <span>{tab.label}</span>
+            </button>
+          ))}
+        </div>
       </div>
 
-      <div className="flex-1 overflow-auto">
-        {/* Analysis Tab */}
+      <div className="flex-1 overflow-y-auto px-4 pb-4">
         {activeTab === 'analysis' && (
           <div>
-            <div className="grid grid-cols-2 gap-2 mb-4">
+            <div className="grid grid-cols-2 gap-3">
               {analysisTypes.map(({ type, label, icon: Icon, color }) => (
                 <button
                   key={type}
                   onClick={() => onAnalyze(code, language, type)}
                   disabled={isLoading}
-                  className="flex items-center gap-2 p-2 bg-gray-700 hover:bg-gray-600 disabled:opacity-50 rounded-lg transition-colors"
+                  className={`group relative flex flex-col items-center gap-2 p-4 rounded-lg disabled:opacity-50 ${theme === 'dark'
+                    ? 'bg-gray-700/50 hover:bg-gray-700 border border-gray-600 hover:border-gray-500'
+                    : 'bg-gray-100 hover:bg-gray-200 border border-gray-300 hover:border-gray-400'
+                    }`}
                 >
-                  <Icon className={`w-4 h-4 ${color}`} />
-                  <span className="text-sm">{label}</span>
+                  <Icon className={`w-5 h-5 ${color} group-hover:scale-110 transition-transform`} />
+                  <span className={`text-xs font-medium ${theme === 'dark' ? 'text-gray-300' : 'text-gray-700'
+                    }`}>{label}</span>
                 </button>
               ))}
             </div>
 
-            {isLoading ? (
-              <div className="flex items-center justify-center p-8">
-                <Loader2 className="w-6 h-6 animate-spin text-blue-500" />
-              </div>
-            ) : analysis ? (
-              <div className="space-y-3">
-                <div className="p-3 bg-gray-700 rounded-lg">
-                  <p className="text-sm text-gray-300 whitespace-pre-wrap">
-                    {analysis.analysis}
+            {/* Analysis results */}
+            <div className="mt-4">
+              {isLoading ? (
+                <div className="flex flex-col items-center justify-center p-8 gap-3">
+                  <Loader2 className="w-8 h-8 animate-spin text-blue-500" />
+                  <p className={`text-sm ${theme === 'dark' ? 'text-gray-400' : 'text-gray-600'}`}>
+                    Analyzing your code...
                   </p>
                 </div>
-                {analysis.issues && analysis.issues.length > 0 && (
-                  <div>
-                    <p className="text-sm font-semibold text-gray-400 mb-2">Issues found:</p>
-                    {analysis.issues.map((issue, index) => (
-                      <div key={index} className="p-2 bg-red-900/20 border border-red-800 rounded text-sm text-red-400 mb-2">
-                        {issue}
-                      </div>
-                    ))}
+              ) : analysis ? (
+                <div className="space-y-3">
+                  <div className={`p-3 rounded-lg ${theme === 'dark' ? 'bg-gray-700' : 'bg-gray-100'
+                    }`}>
+                    <p className={`text-sm whitespace-pre-wrap ${theme === 'dark' ? 'text-gray-300' : 'text-gray-700'
+                      }`}>
+                      {analysis.analysis}
+                    </p>
                   </div>
-                )}
-              </div>
-            ) : (
-              <p className="text-gray-500 text-sm">
-                Click an analysis type above to scan your code
-              </p>
-            )}
+                  {analysis.issues && analysis.issues.length > 0 && (
+                    <div>
+                      <p className={`text-sm font-semibold mb-2 ${theme === 'dark' ? 'text-gray-400' : 'text-gray-600'
+                        }`}>
+                        Issues found:
+                      </p>
+                      {analysis.issues.map((issue, index) => (
+                        <div key={index} className={`p-2 rounded text-sm mb-2 ${theme === 'dark'
+                          ? 'bg-red-900/20 border border-red-800 text-red-400'
+                          : 'bg-red-100 border border-red-300 text-red-700'
+                          }`}>
+                          {issue}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <p className={`text-sm text-center mt-8 ${theme === 'dark' ? 'text-gray-500' : 'text-gray-600'
+                  }`}>
+                  Select an analysis type to scan your code
+                </p>
+              )}
+            </div>
           </div>
         )}
 
-        {/* Natural Language Tab */}
         {activeTab === 'natural' && (
           <div>
-            <p className="text-sm text-gray-400 mb-3">
+            <p className={`text-sm mb-3 ${theme === 'dark' ? 'text-gray-400' : 'text-gray-600'
+              }`}>
               Describe what you want in plain English:
             </p>
             <textarea
               value={nlInput}
               onChange={(e) => setNlInput(e.target.value)}
               placeholder="E.g., 'Create a function that reverses a string' or 'Add error handling to this function'"
-              className="w-full p-3 bg-gray-700 text-gray-300 rounded-lg resize-none h-24 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className={`w-full p-3 rounded-lg resize-none h-24 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${theme === 'dark'
+                ? 'bg-gray-700 text-gray-300 placeholder-gray-500 border border-gray-600'
+                : 'bg-white text-gray-900 placeholder-gray-500 border border-gray-300'
+                }`}
             />
             <button
               onClick={handleNaturalToCode}
               disabled={!nlInput.trim() || isLoading}
-              className="mt-3 w-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-600 text-white py-2 rounded-lg flex items-center justify-center gap-2 transition-colors"
+              className="mt-3 w-full bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 disabled:from-gray-600 disabled:to-gray-700 text-white py-2 rounded-lg flex items-center justify-center gap-2 font-medium shadow-sm"
             >
               {isLoading ? (
                 <>

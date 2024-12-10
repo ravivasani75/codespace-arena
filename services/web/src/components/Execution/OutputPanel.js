@@ -1,33 +1,58 @@
-import React from 'react';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Terminal, Clock, MemoryStick, CheckCircle, XCircle } from 'lucide-react';
 import ExecutionStats from './ExecutionStats';
 
-const OutputPanel = ({ output, error, isRunning, stats }) => {
+const OutputPanel = ({ output, error, isRunning, stats, theme = 'dark' }) => {
   return (
-    <div className="bg-gray-800 rounded-lg p-4">
-      <h2 className="text-lg font-semibold mb-4">Output</h2>
-      
-      {stats && <ExecutionStats stats={stats} />}
-      
-      <div className="bg-gray-900 rounded-lg p-4 h-80 overflow-auto font-mono text-sm">
-        {isRunning && (
-          <div className="flex items-center gap-2 text-gray-400">
-            <Loader2 className="w-4 h-4 animate-spin" />
-            Executing code...
+    <div className="h-full flex flex-col">
+      {/* Output Header */}
+      <div className={`px-4 py-2 border-b flex items-center justify-between ${theme === 'dark'
+        ? 'bg-gray-800 border-gray-700'
+        : 'bg-white border-gray-300'
+        }`}>
+        <div className="flex items-center gap-2">
+          <Terminal className={`w-4 h-4 ${theme === 'dark' ? 'text-gray-400' : 'text-gray-600'
+            }`} />
+          <span className={`text-sm font-medium ${theme === 'dark' ? 'text-gray-200' : 'text-gray-800'
+            }`}>Output</span>
+          {isRunning && (
+            <div className="flex items-center gap-1 text-xs text-blue-500">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              <span>Executing...</span>
+            </div>
+          )}
+        </div>
+
+        {stats && <ExecutionStats stats={stats} theme={theme} />}
+      </div>
+
+      {/* Output Content */}
+      <div className={`flex-1 p-4 overflow-auto font-mono text-sm ${theme === 'dark' ? 'bg-gray-900' : 'bg-gray-50'
+        }`}>
+        {output && (
+          <div className="flex items-start gap-2">
+            <CheckCircle className={`w-4 h-4 mt-0.5 flex-shrink-0 ${theme === 'dark' ? 'text-green-500' : 'text-green-600'
+              }`} />
+            <pre className={`whitespace-pre-wrap ${theme === 'dark' ? 'text-gray-200' : 'text-gray-800'
+              }`}>{output}</pre>
           </div>
         )}
-        
-        {output && (
-          <pre className="text-green-400 whitespace-pre-wrap">{output}</pre>
-        )}
-        
+
         {error && (
-          <pre className="text-red-400 whitespace-pre-wrap">{error}</pre>
+          <div className="flex items-start gap-2">
+            <XCircle className={`w-4 h-4 mt-0.5 flex-shrink-0 ${theme === 'dark' ? 'text-red-500' : 'text-red-600'
+              }`} />
+            <pre className={`whitespace-pre-wrap ${theme === 'dark' ? 'text-red-400' : 'text-red-700'
+              }`}>{error}</pre>
+          </div>
         )}
-        
+
         {!isRunning && !output && !error && (
-          <div className="text-gray-500">
-            Click "Execute" to run your code
+          <div className={`flex items-center justify-center h-full ${theme === 'dark' ? 'text-gray-600' : 'text-gray-500'
+            }`}>
+            <div className="text-center">
+              <Terminal className="w-8 h-8 mx-auto mb-2 opacity-50" />
+              <p>Ready to run your code</p>
+            </div>
           </div>
         )}
       </div>

@@ -12,7 +12,7 @@ import {
     CursorTransformer
 } from '../utils/cursor';
 
-export const useCollaboration = (sessionId, userName = 'Anonymous') => {
+export const useCollaboration = (sessionId, userName = 'Anonymous', toast) => {
     const [connected, setConnected] = useState(false);
     const [users, setUsers] = useState([]);
     const [cursors, setCursors] = useState({});
@@ -417,6 +417,10 @@ export const useCollaboration = (sessionId, userName = 'Anonymous') => {
             console.log('WebSocket disconnected');
             setConnected(false);
             wsRef.current = null;
+
+            if (toast) {
+                toast.warning('Connection lost. Reconnecting...', 3000);
+            }
 
             // Attempt to reconnect after 3 seconds
             reconnectTimeoutRef.current = setTimeout(() => {

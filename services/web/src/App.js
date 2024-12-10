@@ -1,15 +1,17 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { ChevronLeft, ChevronRight, Bot } from 'lucide-react';
 import { useCollaboration } from './hooks/useCollaboration';
 import { useAI } from './hooks/useAI';
 import { useCodeExecution } from './hooks/useCodeExecution';
 import { collaborationAPI } from './services/api';
+import { ToastProvider, useToast } from './contexts/ToastContext';
 import SessionSetup from './components/Auth/SessionSetup';
 import AppHeader from './components/Layout/AppHeader';
 import CodeEditor from './components/Editor/CodeEditor';
 import OutputPanel from './components/Execution/OutputPanel';
 import AIAssistantPanel from './components/AI/AIAssistantPanel';
-import FeaturePreview from './components/Layout/FeaturePreview';
 import ErrorBoundary from './components/Layout/ErrorBoundary';
+import StatusBar from './components/Layout/StatusBar';
 
 function App() {
   // Session state
@@ -18,9 +20,28 @@ function App() {
   const [isJoining, setIsJoining] = useState(false);
   const [shouldConnect, setShouldConnect] = useState(false);
 
-  // Editor state
+  // UI state
+  const [showAIPanel, setShowAIPanel] = useState(true);
+  const [showOutputPanel, setShowOutputPanel] = useState(true);
+  const [isDraggingOutputPanel, setIsDraggingOutputPanel] = useState(false);
+  const [outputPanelHeight, setOutputPanelHeight] = useState(200);
+  const [theme, setTheme] = useState(() => {
+    // Check system preference if no saved theme
+    const savedTheme = localStorage.getItem('codespace-theme');
+    if (savedTheme) return savedTheme;
+
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      return 'dark';
+    }
+    return 'light';
+  });
+
+  // Refs
   const editorRef = useRef(null);
   const isSettingPositionRef = useRef(false);
+  const mainContainerRef = useRef(null);
+
+  const toast = useToast();
 
   // Extract session ID from URL if present
   useEffect(() => {
@@ -43,7 +64,7 @@ function App() {
     sendLanguageChange,
     setEditorRef,
     updateLocalCursor
-  } = useCollaboration(shouldConnect ? sessionId : null, userName);
+  } = useCollaboration(shouldConnect ? sessionId : null, userName, toast);
 
   // Code execution hook
   const { output, error, isRunning, stats, executeCode } = useCodeExecution();
@@ -56,10 +77,21 @@ function App() {
     naturalToCode
   } = useAI();
 
+  // Get current user cursor
+  const currentUserId = users.find(u => u.name === userName)?.id;
+  const currentUserCursor = cursors[currentUserId];
+  const cursorPosition = currentUserCursor?.position || { lineNumber: 1, column: 1 };
+
+  useEffect(() => {
+    if (connected && shouldConnect) {
+      toast.success('Connected to session! 🔗', 2000);
+    }
+  }, [connected, shouldConnect]);
+
   // Handle session creation/joining
   const handleStartCollaboration = async () => {
     if (!userName.trim()) {
-      alert('Please enter your name');
+      toast.warning('Please enter your name to continue', 4000);
       return;
     }
 
@@ -70,10 +102,13 @@ function App() {
         const data = await collaborationAPI.createSession();
         setSessionId(data.session_id);
         window.history.pushState({}, '', `?session=${data.session_id}`);
+        toast.success('Session created successfully! 🎉', 3000);
+      } else {
+        toast.info('Joining session...', 2000);
       }
       setShouldConnect(true);
     } catch (err) {
-      alert('Failed to create session');
+      toast.error('Failed to create session. Please try again.', 5000);
       console.error(err);
     } finally {
       setIsJoining(false);
@@ -82,14 +117,59 @@ function App() {
 
   // Handle code execution
   const handleExecuteCode = async () => {
-    executeCode(code, language);
+    try {
+      await executeCode(code, language);
+    } catch (error) {
+      toast.error('Execution failed. Check output for details.', 4000);
+    }
   };
 
-  // Handle share button click
-  const copyShareLink = () => {
+  // Handle share button click - with fallback
+  const copyShareLink = async () => {
     const link = `${window.location.origin}?session=${sessionId}`;
-    navigator.clipboard.writeText(link);
-    alert('Share link copied to clipboard!');
+
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(link);
+        toast.success('Share link copied to clipboard! 📋', 3000);
+      } else {
+        // Fallback method
+        const textArea = document.createElement('textarea');
+        textArea.value = link;
+        textArea.style.position = 'fixed';
+        textArea.style.left = '-999999px';
+        document.body.appendChild(textArea);
+        textArea.focus();
+        textArea.select();
+
+        try {
+          document.execCommand('copy');
+          toast.success('Share link copied to clipboard! 📋', 3000);
+        } catch (err) {
+          // Show link in toast with copy button
+          toast.info(
+            <div className="flex items-center gap-2">
+              <span className="text-xs truncate">{link}</span>
+              <button
+                onClick={() => {
+                  navigator.clipboard.writeText(link);
+                  toast.success('Copied!', 1500);
+                }}
+                className="px-2 py-1 bg-blue-600 hover:bg-blue-700 rounded text-xs"
+              >
+                Copy
+              </button>
+            </div>,
+            10000
+          );
+        } finally {
+          document.body.removeChild(textArea);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to copy:', err);
+      toast.error('Failed to copy link.', 5000);
+    }
   };
 
   // Handle editor mount
@@ -106,6 +186,9 @@ function App() {
       cursorBlinking: 'smooth',
       smoothScrolling: true,
     });
+
+    // Update theme
+    monaco.editor.setTheme(theme === 'dark' ? 'vs-dark' : 'vs');
 
     // Track cursor position changes with better debouncing
     let cursorTimeout;
@@ -131,12 +214,10 @@ function App() {
     }, 500);
 
     editor.onDidChangeCursorPosition((e) => {
-      // Skip if this is from a content change (we handle that in onChange)
       if (e.source === 'modelChange') {
         return;
       }
 
-      // Check if this is a programmatic change
       if (e.reason === monaco.editor.CursorChangeReason.RecoverFromMarkers) {
         return;
       }
@@ -146,7 +227,6 @@ function App() {
         column: e.position.column
       };
 
-      // Check if position actually changed
       if (lastSentPosition &&
         lastSentPosition.lineNumber === newPosition.lineNumber &&
         lastSentPosition.column === newPosition.column) {
@@ -156,7 +236,6 @@ function App() {
       clearTimeout(cursorTimeout);
       updateLocalCursor(newPosition);
 
-      // Increase debounce time for better performance
       cursorTimeout = setTimeout(() => {
         sendCursorUpdate(newPosition);
         lastSentPosition = newPosition;
@@ -183,18 +262,19 @@ function App() {
           column: position.column
         };
 
-        // Update local cursor immediately (don't send separate update)
         updateLocalCursor(cursorPos);
       }
     }
 
-    // Send code change with cursor position
     sendCodeChange(value || '', cursorPos);
   };
 
   // Handle accepting AI suggestion
   const handleAcceptSuggestion = (suggestion) => {
-    if (!editorRef.current) return;
+    if (!editorRef.current) {
+      toast.error('Editor not ready. Please try again.', 3000);
+      return;
+    }
 
     const editor = editorRef.current;
     const position = editor.getPosition();
@@ -202,7 +282,6 @@ function App() {
       const model = editor.getModel();
       const currentLineNumber = position.lineNumber;
 
-      // Insert a new line after current position
       editor.executeEdits('ai-newline', [{
         range: new window.monaco.Range(
           currentLineNumber,
@@ -214,7 +293,6 @@ function App() {
         forceMoveMarkers: true
       }]);
 
-      // Insert the generated code on the new line
       const range = new window.monaco.Range(
         currentLineNumber + 1,
         1,
@@ -228,9 +306,10 @@ function App() {
         forceMoveMarkers: true
       }]);
 
-      // Update code in collaboration
       handleCodeChange(editor.getValue());
     }
+
+    toast.success('AI suggestion added to editor! 🤖', 2000);
   };
 
   // Update cursor decorations when cursors or users change
@@ -240,7 +319,9 @@ function App() {
     const editor = editorRef.current;
     const monaco = window.monaco;
 
-    // Create decoration collection for better performance
+    // Update editor theme
+    monaco.editor.setTheme(theme === 'dark' ? 'vs-dark' : 'vs');
+
     const decorationCollection = editor.createDecorationsCollection([]);
 
     const updateDecorations = () => {
@@ -248,7 +329,6 @@ function App() {
       const currentUserId = users.find(u => u.name === userName)?.id;
 
       Object.entries(cursors).forEach(([userId, cursor]) => {
-        // Don't show decoration for current user
         if (cursor.user_id === currentUserId) return;
 
         const user = users.find(u => u.id === cursor.user_id);
@@ -263,7 +343,6 @@ function App() {
         const userIndex = users.findIndex(u => u.id === cursor.user_id);
         const colorIndex = userIndex % 5;
 
-        // Create cursor decoration
         newDecorations.push({
           range: new monaco.Range(
             position.lineNumber,
@@ -292,7 +371,32 @@ function App() {
     return () => {
       decorationCollection.clear();
     };
-  }, [cursors, users, userName]);
+  }, [cursors, users, userName, theme]);
+
+  const handleThemeToggle = () => {
+    const newTheme = theme === 'dark' ? 'light' : 'dark';
+    setTheme(newTheme);
+    localStorage.setItem('codespace-theme', newTheme);
+  };
+
+  useEffect(() => {
+    const handleKeyPress = (e) => {
+      // Ctrl/Cmd + Enter to run code
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        handleExecuteCode();
+      }
+
+      // Ctrl/Cmd + S to share
+      if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+        e.preventDefault();
+        copyShareLink();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyPress);
+    return () => window.removeEventListener('keydown', handleKeyPress);
+  }, [handleExecuteCode, copyShareLink]);
 
   // Show session setup if not connected
   if (!shouldConnect) {
@@ -303,53 +407,168 @@ function App() {
         setUserName={setUserName}
         isJoining={isJoining}
         onStartCollaboration={handleStartCollaboration}
+        theme={theme}
+        onThemeToggle={handleThemeToggle}
       />
     );
   }
 
+  const outputHandleHoverClass =
+    theme === 'dark' ? 'hover:bg-blue-600' : 'hover:bg-blue-500';
+
+  const outputHandleBGClass = isDraggingOutputPanel
+    ? (theme === 'dark' ? 'bg-blue-600' : 'bg-blue-500')
+    : (theme === 'dark' ? 'bg-gray-700' : 'bg-gray-300');
+
   return (
-    <div className="min-h-screen bg-gray-900 text-gray-100 p-4">
-      <div className="max-w-7xl mx-auto">
-        <AppHeader
-          users={users}
-          connected={connected}
-          onShareClick={copyShareLink}
-        />
+    <div className={`min-h-screen ${theme === 'dark' ? 'bg-gray-900 text-gray-100' : 'bg-white text-gray-900'} flex flex-col h-screen overflow-hidden`}>
+      {/* App Header */}
+      <AppHeader
+        users={users}
+        cursors={cursors}
+        connected={connected}
+        sessionId={sessionId}
+        currentUserName={userName}
+        theme={theme}
+        onShareClick={copyShareLink}
+        onThemeToggle={handleThemeToggle}
+      />
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <CodeEditor
-            code={code}
-            language={language}
-            isRunning={isRunning}
-            users={users}
-            cursors={cursors}
-            currentUserName={userName}
-            onLanguageChange={sendLanguageChange}
-            onExecute={handleExecuteCode}
-            onCodeChange={handleCodeChange}
-            onEditorMount={handleEditorDidMount}
-          />
-
-          <OutputPanel
-            output={output}
-            error={error}
-            isRunning={isRunning}
-            stats={stats}
-          />
-
-          <AIAssistantPanel
-            code={code}
-            language={language}
-            analysis={analysis}
-            isLoading={isAILoading}
-            onAnalyze={analyzeCode}
-            onNaturalToCode={naturalToCode}
-            onAcceptSuggestion={handleAcceptSuggestion}
-          />
+      {/* Main Content Area */}
+      <div className="flex-1 flex overflow-hidden">
+        {/* AI Side Panel */}
+        <div
+          className={`
+            ${theme === 'dark'
+              ? 'bg-gray-800 border-gray-700'
+              : 'bg-gray-100 border-gray-300'}
+              border-r flex-shrink-0 overflow-hidden
+              ${showAIPanel ? 'w-80' : 'w-12'}`}
+        >
+          {showAIPanel ? (
+            <div className="h-full flex flex-col w-80">
+              <div className={`p-4 border-b ${theme === 'dark' ? 'border-gray-700' : 'border-gray-300'} flex items-center justify-between flex-shrink-0`}>
+                <div className="flex items-center gap-2">
+                  <Bot className="w-5 h-5 text-blue-500" />
+                  <h2 className="font-semibold">AI Assistant</h2>
+                </div>
+                <button
+                  onClick={() => setShowAIPanel(false)}
+                  className={`p-1 ${theme === 'dark' ? 'hover:bg-gray-700' : 'hover:bg-gray-200'} rounded transition-colors`}
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto">
+                <AIAssistantPanel
+                  code={code}
+                  language={language}
+                  analysis={analysis}
+                  isLoading={isAILoading}
+                  onAnalyze={analyzeCode}
+                  onNaturalToCode={naturalToCode}
+                  onAcceptSuggestion={handleAcceptSuggestion}
+                  theme={theme}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="h-full flex items-center justify-center w-12">
+              <button
+                onClick={() => setShowAIPanel(true)}
+                className={`p-2 ${theme === 'dark' ? 'hover:bg-gray-700' : 'hover:bg-gray-200'} rounded transition-colors`}
+                title="Show AI Assistant"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          )}
         </div>
 
-        <FeaturePreview />
+        {/* Editor and Output Container */}
+        <div className="flex-1 flex flex-col min-w-0 overflow-hidden" ref={mainContainerRef}>
+          {/* Code Editor */}
+          <div className="flex-1 min-h-[200px] overflow-hidden">
+            <CodeEditor
+              code={code}
+              language={language}
+              isRunning={isRunning}
+              users={users}
+              cursors={cursors}
+              currentUserName={userName}
+              onLanguageChange={sendLanguageChange}
+              onExecute={handleExecuteCode}
+              onCodeChange={handleCodeChange}
+              onEditorMount={handleEditorDidMount}
+              showOutputPanel={showOutputPanel}
+              onToggleOutput={() => setShowOutputPanel(!showOutputPanel)}
+              theme={theme}
+            />
+          </div>
+
+          {/* Output Panel */}
+          {showOutputPanel && (
+            <>
+              {/* Resize Handle */}
+              <div
+                className={`h-1 cursor-ns-resize flex-shrink-0 ${outputHandleHoverClass} ${outputHandleBGClass}`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  setIsDraggingOutputPanel(true);
+                  const startY = e.clientY;
+                  const startHeight = outputPanelHeight;
+
+                  const handleMouseMove = (e) => {
+                    if (mainContainerRef.current) {
+                      const containerHeight = mainContainerRef.current.offsetHeight;
+                      const deltaY = startY - e.clientY;
+                      const newHeight = Math.max(100, Math.min(containerHeight - 250, startHeight + deltaY));
+                      setOutputPanelHeight(newHeight);
+                    }
+                  };
+
+                  const handleMouseUp = () => {
+                    document.removeEventListener('mousemove', handleMouseMove);
+                    document.removeEventListener('mouseup', handleMouseUp);
+                    document.body.style.cursor = '';
+                  };
+
+                  document.body.style.cursor = 'ns-resize';
+                  document.addEventListener('mousemove', handleMouseMove);
+                  document.addEventListener('mouseup', handleMouseUp);
+                }}
+
+                onMouseUp={() => setIsDraggingOutputPanel(false)}
+              />
+
+              <div
+                style={{ height: `${outputPanelHeight}px` }}
+                className={`flex-shrink-0 overflow-hidden border-t ${theme === 'dark'
+                  ? 'bg-gray-800 border-gray-700'
+                  : 'bg-gray-50 border-gray-300'
+                  }`}
+              >
+                <OutputPanel
+                  output={output}
+                  error={error}
+                  isRunning={isRunning}
+                  stats={stats}
+                  theme={theme}
+                />
+              </div>
+            </>
+          )}
+        </div>
       </div>
+
+      {/* Status Bar */}
+      <StatusBar
+        sessionId={sessionId}
+        language={language}
+        cursorPosition={cursorPosition}
+        isRunning={isRunning}
+        theme={theme}
+      />
     </div>
   );
 }
@@ -357,7 +576,9 @@ function App() {
 function AppWithErrorBoundary() {
   return (
     <ErrorBoundary>
-      <App />
+      <ToastProvider>
+        <App />
+      </ToastProvider>
     </ErrorBoundary>
   );
 }
