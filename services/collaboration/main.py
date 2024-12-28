@@ -1,44 +1,45 @@
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 import redis.asyncio as redis
-from typing import Optional, AsyncGenerator
+from typing import Optional, AsyncGenerator, Dict
+import uuid
+import os
 
 from config import Config
-from infrastructure.storage.redis_storage import RedisSessionStorage
-from infrastructure.storage.memory_storage import InMemorySessionStorage
-from infrastructure.messaging.websocket_messaging import WebSocketBroadcaster
-from infrastructure.web.websocket_handler import WebSocketHandler
+from infrastructure.storage.distributed_redis_storage import DistributedRedisStorage
+from infrastructure.messaging.redis_pubsub_messaging import RedisPubSubBroadcaster
+from infrastructure.web.websocket_handler import DistributedWebSocketHandler
 from infrastructure.event_bus import SimpleEventBus
-from domain.services.session_service import SessionService
-from domain.services.cursor_service import CursorService
-from application.handlers.code_handler import CodeChangeHandler
-from application.handlers.cursor_handler import CursorHandler
-from application.interfaces.storage import SessionStorage
-
+from infrastructure.distributed_lock import LockManager
+from domain.services.distributed_session_service import DistributedSessionService
+from domain.services.distributed_cursor_service import DistributedCursorService
+from application.handlers.distributed_code_handler import DistributedCodeChangeHandler
+from application.handlers.cursor_handler import AsyncCursorHandler
 import logging
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-class Application:
-    """Main application class that manages all services and dependencies"""
+class DistributedApplication:
+    """Distributed application supporting horizontal scaling"""
     
     def __init__(self, config: Optional[Config] = None):
         self.config = config or Config()
         self.redis_client: Optional[redis.Redis] = None
-        self.storage: Optional[SessionStorage] = None
+        self.storage: Optional[DistributedRedisStorage] = None
         self.event_bus: Optional[SimpleEventBus] = None
-        self.session_service: Optional[SessionService] = None
-        self.cursor_service: Optional[CursorService] = None
-        self.code_handler: Optional[CodeChangeHandler] = None
-        self.cursor_handler: Optional[CursorHandler] = None
-        self.websocket_handler: Optional[WebSocketHandler] = None
-        self.broadcaster: Optional[WebSocketBroadcaster] = None
+        self.session_service: Optional[DistributedSessionService] = None
+        self.cursor_service: Optional[DistributedCursorService] = None
+        self.code_handler: Optional[DistributedCodeChangeHandler] = None
+        self.cursor_handler: Optional[AsyncCursorHandler] = None
+        self.websocket_handler: Optional[DistributedWebSocketHandler] = None
+        self.broadcaster: Optional[RedisPubSubBroadcaster] = None
+        self.lock_manager: Optional[LockManager] = None
         
         # Create FastAPI app with lifespan
         self.app = FastAPI(
-            title="CodeSpace Arena Collaboration Server",
+            title=f"CodeSpace Arena - Instance {self.config.instance_id}",
             lifespan=self._lifespan
         )
         self._setup_middleware()
@@ -48,54 +49,106 @@ class Application:
     async def _lifespan(self, app: FastAPI) -> AsyncGenerator:
         """Lifespan context manager for proper startup/shutdown"""
         # Startup
-        await self._initialize_services()
-        yield
-        # Shutdown
-        await self._cleanup()
+        try:
+            await self._initialize_services()
+            logger.info(f"Instance {self.config.instance_id} started successfully")
+            yield
+        finally:
+            # Shutdown
+            await self._cleanup()
+            logger.info(f"Instance {self.config.instance_id} shut down")
     
     async def _initialize_services(self):
-        """Initialize all services with dependency injection"""
+        """Initialize all services with distributed components"""
+        
+        # Initialize Redis connection
+        try:
+            self.redis_client = await redis.from_url(
+                self.config.redis_url,
+                encoding="utf-8",
+                decode_responses=True
+            )
+            await self.redis_client.ping()
+            logger.info("Connected to Redis")
+        except Exception as e:
+            logger.error(f"Failed to connect to Redis: {e}")
+            raise
+        
+        # Lock manager
+        self.lock_manager = LockManager(self.redis_client)
+        
+        # Storage with snapshots
+        self.storage = DistributedRedisStorage(
+            self.redis_client,
+            snapshot_interval=self.config.snapshot_interval
+        )
+        
+        # Redis Pub/Sub broadcaster
+        self.broadcaster = RedisPubSubBroadcaster(
+            self.redis_client,
+            self.config.instance_id
+        )
+        await self.broadcaster.start()
+        logger.info("Started Redis Pub/Sub broadcaster")
+        
         # Event bus
         self.event_bus = SimpleEventBus()
         
-        # Storage
-        if self.config.enable_redis:
-            try:
-                self.redis_client = await redis.from_url(self.config.redis_url)
-                await self.redis_client.ping()
-                self.storage = RedisSessionStorage(self.redis_client)
-                logger.info("Using Redis storage")
-            except Exception as e:
-                logger.warning(f"Redis not available: {e}. Using in-memory storage.")
-                self.storage = InMemorySessionStorage()
-        else:
-            self.storage = InMemorySessionStorage()
-        
-        # Messaging
-        self.broadcaster = WebSocketBroadcaster()
-        
-        # Domain services
-        self.session_service = SessionService(self.event_bus)
-        self.cursor_service = CursorService()
+        # Domain services (distributed versions)
+        self.session_service = DistributedSessionService(
+            self.event_bus, 
+            self.storage,
+            self.lock_manager
+        )
+        self.cursor_service = DistributedCursorService(self.storage)
         
         # Application handlers
-        self.code_handler = CodeChangeHandler(
-            self.session_service, self.cursor_service,
-            self.storage, self.broadcaster, self.event_bus
-        )
-        self.cursor_handler = CursorHandler(
-            self.cursor_service, self.broadcaster, self.event_bus
+        self.code_handler = DistributedCodeChangeHandler(
+            self.session_service,
+            self.cursor_service,
+            self.storage,
+            self.broadcaster,
+            self.event_bus
         )
         
-        # WebSocket handler
-        self.websocket_handler = WebSocketHandler(
-            self.session_service, self.code_handler,
-            self.cursor_handler, self.broadcaster,
+        # Create async-compatible cursor handler
+        self.cursor_handler = AsyncCursorHandler(
+            self.cursor_service,
+            self.broadcaster,
+            self.event_bus
+        )
+        
+        # WebSocket handler with distributed components
+        self.websocket_handler = DistributedWebSocketHandler(
+            self.session_service,
+            self.code_handler,
+            self.cursor_handler,
+            self.broadcaster,
             self.cursor_service
         )
+        
+        # Recover any existing sessions on startup
+        await self._recover_sessions()
+    
+    async def _recover_sessions(self):
+        """Recover active sessions from Redis on startup"""
+        try:
+            active_sessions = await self.storage.get_active_sessions()
+            logger.info(f"Found {len(active_sessions)} active sessions to recover")
+            
+            for session_id in active_sessions:
+                session = await self.storage.get_session_with_snapshot(session_id)
+                if session:
+                    logger.info(f"Recovered session {session_id} at version {session.version}")
+        except Exception as e:
+            logger.error(f"Error recovering sessions: {e}")
     
     async def _cleanup(self):
         """Cleanup resources on shutdown"""
+        if self.broadcaster:
+            await self.broadcaster.stop()
+        if self.lock_manager:
+            await self.lock_manager.cleanup()
         if self.redis_client:
             await self.redis_client.close()
     
@@ -114,41 +167,91 @@ class Application:
         
         @self.app.post("/sessions")
         async def create_session():
+            """Create a new collaborative session"""
             session = await self.session_service.create_session()
-            await self.storage.save_session(session)
-            return {"session_id": session.id}
+            return {
+                "session_id": session.id,
+                "instance_id": self.config.instance_id
+            }
         
         @self.app.websocket("/ws/{session_id}")
         async def websocket_endpoint(websocket: WebSocket, session_id: str):
-            # Check if session exists
+            """WebSocket endpoint for collaboration"""
+            # Check if session exists or create it
             session = await self.storage.get_session(session_id)
             if not session:
-                # Try to create it if it doesn't exist
                 session = await self.session_service.create_session(session_id)
-                await self.storage.save_session(session)
-            else:
-                # Load session into memory if it's not there
-                if session_id not in self.session_service.sessions:
-                    self.session_service.sessions[session_id] = session
-                    self.session_service.session_users[session_id] = []
+                logger.info(f"Created new session {session_id}")
             
             await self.websocket_handler.handle_connection(websocket, session_id)
         
         @self.app.get("/health")
         async def health():
+            """Basic health check"""
             return {
                 "status": "healthy",
-                "sessions": len(self.session_service.sessions) if self.session_service else 0
+                "instance_id": self.config.instance_id
+            }
+        
+        @self.app.get("/health/detailed")
+        async def health_detailed():
+            """Detailed health check with metrics"""
+            try:
+                # Test Redis connection
+                await self.redis_client.ping()
+                redis_ok = True
+            except:
+                redis_ok = False
+            
+            active_sessions = await self.storage.get_active_sessions()
+            
+            stats = {
+                "status": "healthy" if redis_ok else "degraded",
+                "instance_id": self.config.instance_id,
+                "redis_connected": redis_ok,
+                "active_sessions": len(active_sessions),
+                "session_details": {}
+            }
+            
+            # Add session statistics
+            for session_id in list(active_sessions)[:10]:  # Limit to 10 for performance
+                try:
+                    stats["session_details"][session_id] = await self.storage.get_session_stats(session_id)
+                except:
+                    pass
+            
+            return stats
+        
+        @self.app.get("/sessions/{session_id}/info")
+        async def get_session_info(session_id: str):
+            """Get information about a specific session"""
+            session = await self.storage.get_session(session_id)
+            if not session:
+                return {"error": "Session not found"}
+            
+            users = await self.storage.get_session_users(session_id)
+            stats = await self.storage.get_session_stats(session_id)
+            
+            return {
+                "session": session.to_dict(),
+                "users": [u.to_dict() for u in users],
+                "stats": stats,
+                "instance_handling": self.config.instance_id
             }
     
     def get_app(self) -> FastAPI:
         """Get the FastAPI application instance"""
         return self.app
 
-
-application = Application()
+# Create application instance
+application = DistributedApplication()
 app = application.get_app()
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host=application.config.host, port=application.config.port)
+    uvicorn.run(
+        app, 
+        host=application.config.host, 
+        port=application.config.port,
+        log_level="info"
+    )

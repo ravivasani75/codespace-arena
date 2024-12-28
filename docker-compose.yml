@@ -1,6 +1,6 @@
 version: '3.8'
 
-services:
+services: 
   executor:
     build: ./services/executor
     ports:
@@ -12,20 +12,95 @@ services:
       - PYTHONUNBUFFERED=1
     networks:
       - codespace-net
+    restart: unless-stopped
 
-  collaboration:
-    build: ./services/collaboration
+  # HAProxy Load Balancer for Collaboration Services
+  haproxy:
+    image: haproxy:2.8-alpine
     ports:
-      - "8001:8001"
+      - "8001:8001"  # Keep same port for backward compatibility
+      - "8404:8404"  # Stats page
+    volumes:
+      - ./services/collaboration/haproxy-integrated.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    depends_on:
+      - collaboration1
+      - collaboration2
+      - collaboration3
+    networks:
+      - codespace-net
+    restart: unless-stopped
+
+  # Collaboration Instance 1
+  collaboration1:
+    build: ./services/collaboration
     volumes:
       - ./services/collaboration:/app
     environment:
       - PYTHONUNBUFFERED=1
       - REDIS_URL=redis://redis:6379
+      - INSTANCE_ID=collab-instance-1
+      - PORT=8001
+      - SNAPSHOT_INTERVAL=100
+      - USE_DISTRIBUTED=true
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
     networks:
       - codespace-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # Collaboration Instance 2
+  collaboration2:
+    build: ./services/collaboration
+    volumes:
+      - ./services/collaboration:/app
+    environment:
+      - PYTHONUNBUFFERED=1
+      - REDIS_URL=redis://redis:6379
+      - INSTANCE_ID=collab-instance-2
+      - PORT=8001
+      - SNAPSHOT_INTERVAL=100
+      - USE_DISTRIBUTED=true
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - codespace-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # Collaboration Instance 3
+  collaboration3:
+    build: ./services/collaboration
+    volumes:
+      - ./services/collaboration:/app
+    environment:
+      - PYTHONUNBUFFERED=1
+      - REDIS_URL=redis://redis:6379
+      - INSTANCE_ID=collab-instance-3
+      - PORT=8001
+      - SNAPSHOT_INTERVAL=100
+      - USE_DISTRIBUTED=true
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - codespace-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
 
   ai:
     build: ./services/ai
@@ -41,13 +116,30 @@ services:
       - redis
     networks:
       - codespace-net
+    restart: unless-stopped
 
   redis:
     image: redis:7-alpine
+    command: >
+      redis-server 
+      --appendonly yes 
+      --maxmemory 2gb 
+      --maxmemory-policy allkeys-lru
+      --tcp-backlog 511
+      --timeout 0
+      --tcp-keepalive 300
     ports:
       - "6379:6379"
     networks:
       - codespace-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
 
   postgres:
     image: postgres:15
@@ -61,6 +153,20 @@ services:
       - postgres_data:/var/lib/postgresql/data
     networks:
       - codespace-net
+    restart: unless-stopped
+
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    environment:
+      - REDIS_HOSTS=local:redis:6379
+    ports:
+      - "8081:8081"
+    depends_on:
+      - redis
+    networks:
+      - codespace-net
+    profiles:
+      - debug
 
 networks:
   codespace-net:
@@ -68,3 +174,4 @@ networks:
 
 volumes:
   postgres_data:
+  redis_data:
